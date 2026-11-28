@@ -1,7 +1,7 @@
 import { appendFile, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AGENT_FRAME_MAX_BYTES,
   type AgentToControl,
@@ -112,9 +112,12 @@ describe("电脑代理可靠传输落盘", () => {
     await first.downlinkCursor.persist(6);
     const oldStream = first.outbox.stream;
     const logs: string[] = [];
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
 
     const second = await ReliableOutbox.openForComputer(directory, "computer-2", (line) => logs.push(line));
 
+    expect(stderr, "传了 log 就只走 log，隔离那一行不在 stderr 再打一遍").not.toHaveBeenCalled();
+    stderr.mockRestore();
     expect(second.outbox.stream).not.toBe(oldStream);
     expect(second.outbox.acknowledged).toBe(0);
     expect(second.outbox.pending()).toEqual([]);
@@ -611,6 +614,31 @@ describe("发件箱总量上限", () => {
     expect(outbox.pending().map((frame) => frame.seq)).toEqual(Array.from({ length: 4001 }, (_, index) => index + 1));
     expect(outbox.pending().at(-1)?.body).toEqual(runDone("run-last"));
     expect(logs.at(-1)).toMatch(/^发件箱收短后仍有 \d+ 字节，超过上限 524288 字节，剩下的报文收不动了，照收$/);
+  });
+
+  it("收不动期间连续 flush 只在进入时打一次日志，确认回落到上限以下再打一行，带上期间收短的帧数", async () => {
+    const logs: string[] = [];
+    const outbox = await ReliableOutbox.open(await dataDir(), { log: (line) => logs.push(line) }, limits);
+    await Promise.all(Array.from({ length: 4000 }, (_, index) => outbox.append(runDone(`run-${index + 1}`))));
+    await outbox.flush();
+    expect(logs).toEqual([
+      expect.stringMatching(/^发件箱收短后仍有 \d+ 字节，超过上限 524288 字节，剩下的报文收不动了，照收$/),
+    ]);
+
+    for (let index = 0; index < 30; index += 1) {
+      await outbox.append(toolCall(`call-${index}`, "命".repeat(8 * KiB)));
+      await outbox.flush();
+    }
+    expect(logs, "收不动期间 30 次 flush 不再打日志").toHaveLength(1);
+
+    await outbox.acknowledge(4030);
+    expect(logs).toEqual([
+      logs[0],
+      expect.stringMatching(/^发件箱积压回落到 \d+ 字节，不超过上限 524288 字节，收不动期间又收短了 30 帧$/),
+    ]);
+
+    await outbox.acknowledge(4030);
+    expect(logs, "回落只报一次").toHaveLength(2);
   });
 
   it("确认之后积压字节随之减少，work_append 又能进发件箱", async () => {

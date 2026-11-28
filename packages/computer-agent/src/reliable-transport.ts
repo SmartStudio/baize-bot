@@ -56,8 +56,8 @@ class TransportStateCorruption extends Error {}
 
 function reportQuarantine(reason: string, path: string, log?: (line: string) => void): void {
   const line = `可靠传输状态${reason}，已隔离到 ${path}`;
-  console.error(`[computer-agent] ${line}`);
-  log?.(line);
+  if (log === undefined) console.error(`[computer-agent] ${line}`);
+  else log(line);
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -129,6 +129,8 @@ export class ReliableOutbox {
   #bytes = 0;
   #sizes = new Map<number, number>();
   #trimmedThrough: number;
+  /** 收不动期间每次 flush 都会越线，日志只在进入和回落时各打一次，期间收短的帧数攒到回落那行。 */
+  #stuck: { trimmed: number } | null = null;
 
   private constructor(
     directory: string,
@@ -363,6 +365,7 @@ export class ReliableOutbox {
         this.#sizes.delete(frame.seq);
       }
       this.#frames = this.#frames.filter((frame) => frame.seq > bounded);
+      if (this.#bytes <= this.#limits.maxBytes) this.#leaveStuck();
       await this.#compact();
     });
   }
@@ -410,13 +413,26 @@ export class ReliableOutbox {
       count += 1;
       if (frame.seq <= this.#durable) rewrite = true;
     }
-    if (count > 0)
+    if (this.#stuck !== null) this.#stuck.trimmed += count;
+    else if (count > 0)
       this.#hooks.log?.(
         `发件箱积压超过上限 ${maxBytes} 字节，收短了最早的 ${count} 帧，从 ${before} 字节到 ${this.#bytes} 字节`,
       );
-    if (this.#bytes > maxBytes)
+    if (this.#bytes <= maxBytes) this.#leaveStuck();
+    else if (this.#stuck === null) {
+      this.#stuck = { trimmed: 0 };
       this.#hooks.log?.(`发件箱收短后仍有 ${this.#bytes} 字节，超过上限 ${maxBytes} 字节，剩下的报文收不动了，照收`);
+    }
     return rewrite;
+  }
+
+  #leaveStuck(): void {
+    if (this.#stuck === null) return;
+    const { trimmed } = this.#stuck;
+    this.#stuck = null;
+    this.#hooks.log?.(
+      `发件箱积压回落到 ${this.#bytes} 字节，不超过上限 ${this.#limits.maxBytes} 字节，收不动期间又收短了 ${trimmed} 帧`,
+    );
   }
 
   async #flushNow(): Promise<void> {

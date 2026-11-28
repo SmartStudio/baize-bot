@@ -757,8 +757,8 @@ describe("电脑代理连控制面", () => {
     const journalPath = join(directory, ".agent", "outbox", oldStream, "frames.jsonl");
     await writeFile(journalPath, badJournal);
     const logs: string[] = [];
-    vi.spyOn(console, "error").mockImplementation((line: unknown) => logs.push(String(line)));
-    spawnAgent(await server.url(), { dataDir: directory });
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    spawnAgent(await server.url(), { dataDir: directory, log: (line) => logs.push(line) });
 
     const hello = await server.waitForMessage("hello", 1);
     const socket = await server.waitForSocket(1);
@@ -775,6 +775,7 @@ describe("电脑代理连控制面", () => {
       badJournal,
     );
     expect(quarantineLog).not.toContain(badJournal);
+    expect(stderr, "隔离那一行只进代理日志一次，不在 stderr 再打一遍").not.toHaveBeenCalled();
   });
 
   it("重启代理复用落盘的 installId，另一份 dataDir 使用新的安装标识", async () => {
