@@ -102,6 +102,7 @@ export type Stack = {
   killComputer(): Promise<void>;
   /** 掐断电脑代理到 /agent 的连接，接上之前它每次重连都被当场断开。只在 cuttableAgentLink 下可用。 */
   cutAgentLink(): void;
+  /** 只能接在 cutAgentLink 之后，没掐断就接回直接抛错。 */
   restoreAgentLink(): void;
   prompts(): readonly PromptMessage[];
   /** P3-11 的差分上传尚未合入；用例把真实 Pi 行经电脑代理现有可靠通道送出。 */
@@ -130,25 +131,44 @@ function setOrDelete(name: string, value: number | undefined): void {
 }
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+const openStacks = new Set<() => Promise<void>>();
+
+/**
+ * 拆掉还没 close 的栈：删测试库、停控制面和电脑代理。用例超时时 vitest 不等它的 finally，
+ * 靠 `test/stack.setup.ts` 的 afterEach 调这里，不然随机建的 `baize_e2e_*` 库留在 Postgres 里。
+ */
+export async function closeOpenStacks(): Promise<void> {
+  await Promise.all([...openStacks].map((close) => close()));
+}
+
 /**
  * 起真控制面、真电脑代理、真运行器，模型那一端换成假上游。
  * 每次一个新库、一个新临时数据目录，跑完都拆掉，所以同一台机器上重复跑和并行跑都不打架。
  */
 export async function startStack(options: StackOptions): Promise<Stack> {
   const closers: (() => Promise<void>)[] = [];
-  const closeAll = async (): Promise<void> => {
-    for (const close of closers.toReversed()) await close().catch(() => undefined);
+  // 超时的用例被 vitest 丢下后，startStack 可能还在往下走；拆过之后再登记的收尾当场就跑。
+  let abandoned = false;
+  const track = (close: () => Promise<void>): void => {
+    if (abandoned) void close().catch(() => undefined);
+    else closers.push(close);
   };
+  const closeAll = async (): Promise<void> => {
+    abandoned = true;
+    openStacks.delete(closeAll);
+    for (const close of closers.splice(0).toReversed()) await close().catch(() => undefined);
+  };
+  openStacks.add(closeAll);
 
   try {
     const databaseName = `baize_e2e_${randomBytes(6).toString("hex")}`;
     await withAdmin((admin) => admin`CREATE DATABASE ${admin(databaseName)}`);
-    closers.push(() => withAdmin((admin) => admin`DROP DATABASE ${admin(databaseName)} WITH (FORCE)`));
+    track(() => withAdmin((admin) => admin`DROP DATABASE ${admin(databaseName)} WITH (FORCE)`));
 
     const url = new URL(databaseUrl());
     url.pathname = `/${databaseName}`;
     const { db, sql } = connect(url.toString(), { max: 4 });
-    closers.push(() => sql.end());
+    track(() => sql.end());
     await runMigrations(sql);
 
     // 控制面照它自己的规矩从环境变量读配置，这里只负责把假上游填进去。
@@ -185,7 +205,7 @@ export async function startStack(options: StackOptions): Promise<Stack> {
         ? {}
         : { leaseRenewalIntervalMs: options.leaseRenewalIntervalMs }),
     });
-    closers.push(() => server.close());
+    track(() => server.close());
     const baseUrl = `http://127.0.0.1:${server.port}`;
 
     const bootstrap = options.bootstrap ?? "seed";
@@ -215,13 +235,13 @@ export async function startStack(options: StackOptions): Promise<Stack> {
     }
 
     const push = await connectPush(server.port, cookie);
-    closers.push(push.close);
+    track(push.close);
 
     const dataDir = mkdtempSync(join(tmpdir(), "e2e-m3-bots-"));
-    closers.push(async () => rmSync(dataDir, { recursive: true, force: true }));
+    track(async () => rmSync(dataDir, { recursive: true, force: true }));
 
     const link = options.cuttableAgentLink ? await startLinkProxy(server.port) : null;
-    if (link !== null) closers.push(link.close);
+    if (link !== null) track(link.close);
     const requireLink = () => {
       if (link === null) throw new Error("掐断连接要求 cuttableAgentLink");
       return link;
@@ -270,7 +290,7 @@ export async function startStack(options: StackOptions): Promise<Stack> {
       agent = undefined;
       await current?.stop();
     };
-    closers.push(stopComputer);
+    track(stopComputer);
     const killComputer = async (): Promise<void> => {
       const child = agentChild;
       if (child === undefined) throw new Error("killComputer 要求 agentProcess");
@@ -385,7 +405,7 @@ export async function startStack(options: StackOptions): Promise<Stack> {
       configsApplied: () => configsApplied,
       connectComputer: async () => {
         const probe = await connectComputer({ ...agentOptions, url: `ws://127.0.0.1:${server.port}/agent` });
-        closers.push(probe.close);
+        track(probe.close);
         return probe;
       },
       publishTick: () => server.publisher.tick(),
@@ -462,7 +482,10 @@ async function startLinkProxy(targetPort: number) {
       cut = true;
       destroySockets(links);
     },
+    // cut 是粘住的开关：先接回、后掐断，就再没人复位，代理一直 socket hang up 到用例超时。顺序反了当场报错。
     restore: () => {
+      if (!cut)
+        throw new Error("restoreAgentLink 之前没有 cutAgentLink：先接回再掐断会一直断开，等掐断真的发生了再接回");
       cut = false;
     },
     close: async () => {
