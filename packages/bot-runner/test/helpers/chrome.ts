@@ -64,7 +64,9 @@ export async function launchTestChrome(profileDir: string): Promise<TestChrome> 
       process.kill(-pid, "SIGKILL");
     } catch {}
     await exited;
-    while (groupAlive(pid)) await new Promise((resolve) => setTimeout(resolve, 20));
+    // 没有 init 的容器里组内孤儿僵尸没人收，kill(-pgid, 0) 一直成功；挨过 SIGKILL 的不会再写 profile，和产品侧一样最多等 5 秒。
+    const deadline = Date.now() + 5_000;
+    while (groupAlive(pid) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
   };
   try {
     await connection.send("Browser.getVersion");

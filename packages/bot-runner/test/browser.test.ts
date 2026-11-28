@@ -143,8 +143,16 @@ describe.skipIf(chromeBinary === null)("助理浏览器走管道（真 Chrome）
     rmSync(profileDir, { recursive: true, force: true });
   });
 
-  const botBrowser = (connection: () => Promise<CdpConnection> = async () => chrome.connection): BotBrowser => {
-    const browser = createBotBrowser({ profileDir, connection, present: NO_PRESENT });
+  const botBrowser = (
+    connection: () => Promise<CdpConnection> = async () => chrome.connection,
+    log?: (line: string) => void,
+  ): BotBrowser => {
+    const browser = createBotBrowser({
+      profileDir,
+      connection,
+      present: NO_PRESENT,
+      ...(log === undefined ? {} : { log }),
+    });
     opened.push(browser);
     return browser;
   };
@@ -274,7 +282,11 @@ describe.skipIf(chromeBinary === null)("助理浏览器走管道（真 Chrome）
     );
     const neighbour = botBrowser();
     await call(neighbour, "browser_open", { url: `${site.url}/neighbour` });
-    const browser = botBrowser(async () => stuck);
+    const logs: string[] = [];
+    const browser = botBrowser(
+      async () => stuck,
+      (line) => logs.push(line),
+    );
     await call(browser, "browser_open", { url: `${site.url}/shot` });
 
     const error = await errorOf(call(browser, "browser_screenshot"));
@@ -286,7 +298,10 @@ describe.skipIf(chromeBinary === null)("助理浏览器走管道（真 Chrome）
     expect(error).toMatch(/生命周期：[^；]*\bload\b/);
     expect(error).toContain(`本页 page attached=true ${site.url}/shot`);
     expect(error, "别的 Bot 的标签页只报个数，网址不进这个 Bot 的模型上下文").not.toContain("/neighbour");
-    expect(error).toMatch(/Chrome stderr 最后几行：/);
+    expect(error, "stderr 尾巴可能带别的页面的控制台内容，不进工具错误").not.toContain("stderr");
+    expect(logs).toEqual([
+      expect.stringMatching(/^助理 Chrome 等了 30s 没回 Page\.captureScreenshot，Chrome stderr 最后几行：/),
+    ]);
     await Promise.all([browser.close(), neighbour.close()]);
   });
 });

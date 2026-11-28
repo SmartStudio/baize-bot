@@ -147,6 +147,7 @@ export function startAgent(options: AgentOptions): AgentHandle {
     profileDir: chrome.profileDir,
     connection: () => chrome.connection(),
     present: screen.present,
+    log,
   };
   const sendBare = (message: AgentToControl): void => {
     if (link.phase !== "open" || link.socket.readyState !== WebSocket.OPEN) {
