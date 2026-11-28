@@ -176,6 +176,19 @@ async function backgroundProcess(pid: number): Promise<void> {
   ]);
 }
 
+// 停机时才起好的 Chrome 不经过 connectPipe，管道没人读。Chrome 写满 stderr 就卡在 write 上，SIGTERM 不起作用，
+// 要等 terminate 的 5 秒升级到 SIGKILL。
+async function discardLate(late: ChromeProcess): Promise<void> {
+  late.pipe.stderr?.resume();
+  late.pipe.fromChrome.resume();
+  void late.exited.then(() => {
+    late.pipe.toChrome.destroy();
+    late.pipe.fromChrome.destroy();
+    late.pipe.stderr?.destroy();
+  });
+  await late.stop();
+}
+
 interface ChromeShell {
   readonly kind: ComputerKind;
   readonly launch: (profileDir: string) => Promise<ChromeProcess>;
@@ -228,7 +241,7 @@ export function startAssistantChrome(options: AssistantChromeOptions): Assistant
     await Promise.all(SINGLETON_FILES.map((name) => rm(join(profileDir, name), { force: true })));
     const pending = launcher(profileDir);
     const launched = await untilAborted(pending, stopped.signal).catch((error: unknown) => {
-      void pending.then((late) => late.stop()).catch(() => {});
+      void pending.then(discardLate).catch(() => {});
       throw error;
     });
     try {

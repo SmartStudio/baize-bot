@@ -281,6 +281,38 @@ describe("助理 Chrome 退出通知", () => {
     expect(exits, "退订后不再收到").toHaveLength(2);
   });
 
+  it("停机时还没起好的 Chrome 晚到后被收掉，收之前它的 stderr 和输出管道已经有人读，写满了也不卡住退出", async () => {
+    let arrive: ((process: ChromeProcess) => void) | undefined;
+    const stderr = new PassThrough({ highWaterMark: 16 });
+    const fromChrome = new PassThrough({ highWaterMark: 16 });
+    let stopped = false;
+    const chrome = startAssistantChrome({
+      dataDir: await dataDir(),
+      log: () => {},
+      launchChrome: () => new Promise((resolve) => (arrive = resolve)),
+    });
+    const connecting = chrome.connection();
+    await poll(() => arrive, 3_000, "Chrome 开始起");
+
+    await chrome.stop();
+    await expect(connecting).rejects.toThrow("助理 Chrome 已停止");
+    arrive?.({
+      pid: 4_100_000,
+      exited: new Promise(() => {}),
+      pipe: { toChrome: new PassThrough(), fromChrome, stderr },
+      stop: async () => {
+        stopped = true;
+      },
+    });
+
+    await poll(() => (stopped ? true : undefined), 3_000, "晚到的 Chrome 被收掉");
+    stderr.write("x".repeat(1024));
+    fromChrome.write("y".repeat(1024));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(stderr.readableLength, "stderr 写进去的被读走，不在管道里攒着").toBe(0);
+    expect(fromChrome.readableLength).toBe(0);
+  });
+
   it("代理停机时 Chrome 被收掉，也通知一次", async () => {
     const { launchChrome } = fakeChromes();
     const chrome = startAssistantChrome({ dataDir: await dataDir(), log: () => {}, launchChrome });

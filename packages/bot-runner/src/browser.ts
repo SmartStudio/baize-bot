@@ -19,6 +19,11 @@ export interface BrowserConfig {
   readonly present: PresentPage;
   /** `browser_ask_user` 等用户的时限，省略是 30 分钟。只有测试缩短它。 */
   readonly takeoverLimitMs?: number;
+  /**
+   * 代理日志。截图超时时 Chrome 的 stderr 尾巴只写这里：开了 `--enable-logging --v=1` 时尾巴里有别的页面的控制台内容，
+   * 放进工具错误就进了这个 Bot 的模型上下文。
+   */
+  readonly log?: (line: string) => void;
 }
 
 // 读页面归 read。点和填会替归属人在网站上留下动作，归 engage，默认问。没有发布工具，发帖只走草稿加发布器。
@@ -469,10 +474,13 @@ export function createBotBrowser(config: BrowserConfig, mutex = new BrowserMutex
       `生命周期：${open.mainFrameLifecycle.length === 0 ? "（没有）" : open.mainFrameLifecycle.join(" → ")}`,
       probe("Target.getTargets", targets),
     ]);
-    const stderr = open.connection.stderrTail?.();
-    if (stderr !== undefined)
-      states.push(`Chrome stderr 最后几行：${stderr.length === 0 ? "（没有）" : stderr.join(" ⏎ ")}`);
     return states.join("；");
+  };
+
+  const logStderrTail = (open: OpenTab, what: string): void => {
+    const stderr = open.connection.stderrTail?.();
+    if (stderr === undefined) return;
+    config.log?.(`${what}，Chrome stderr 最后几行：${stderr.length === 0 ? "（没有）" : stderr.join(" ⏎ ")}`);
   };
 
   /**
@@ -613,8 +621,10 @@ export function createBotBrowser(config: BrowserConfig, mutex = new BrowserMutex
             try {
               data = (await send(open, "Page.captureScreenshot", { format: "png" })).data;
             } catch (error) {
-              if (error instanceof CdpTimeoutError)
+              if (error instanceof CdpTimeoutError) {
+                logStderrTail(open, error.message);
                 throw new Error(`${error.message}。${await pageState(open)}`, { cause: error });
+              }
               throw error;
             } finally {
               await evaluate(open, RESTORE_PASSWORDS);
