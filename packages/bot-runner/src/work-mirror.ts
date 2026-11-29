@@ -75,7 +75,37 @@ interface MirrorOptions {
     localOnlyToolNames: ReadonlySet<string>;
   };
   readonly log: (message: string) => void;
+  /** 代理日志，不进群。 */
+  readonly trace: (line: string) => void;
+  /** 停流时给用户的一句话，进当前 run。 */
+  readonly notice: (text: string) => void;
   readonly cold: () => void;
+}
+
+const HALT_TAIL = "回复不受影响；这一轮剩下要动外部的步骤先不做";
+
+/**
+ * 停流对用户的说法。换到别的电脑、序号或链头对不上都不说：前者是那台接手了，后者下一条消息按白泽上的记录自动重建。
+ * 停流之后同一 run 里的副作用工具都被 `LaneFence.beforeEffect` 挡下，下一次 prompt 从服务器快照重建，没上传的那段会话丢掉。
+ */
+export function haltNotice(result: WorkAppendOutcome): string | null {
+  switch (result.kind) {
+    case "rejected_locally":
+      return result.reason === "outbox_full"
+        ? `这台电脑离线太久，积压的输出太多，这一轮的工作过程没存到白泽上。${HALT_TAIL}，下一条消息接着做时，这一轮后面几步可能记不得。`
+        : `这一步的输出太大，没存进工作记录。${HALT_TAIL}，下一条消息接着做时，这一步的细节可能记不得。`;
+    case "invalid":
+      return result.reason === "tool_list_changed"
+        ? `这一轮中途工具连接变了，之后的工作过程没存上。${HALT_TAIL}，下一条消息会按新的工具接着做。`
+        : `这一轮的工作过程没存上。${HALT_TAIL}，下一条消息会从白泽上已存的记录接着做。`;
+    case "ok":
+    case "disconnected":
+    case "stale_epoch":
+    case "not_holder":
+    case "seq_mismatch":
+    case "head_mismatch":
+      return null;
+  }
 }
 
 /** 一条 Pi 流的已确认前缀。试发帧使用快照副本，ACK 成功才推进留存状态。 */
@@ -304,8 +334,8 @@ export class WorkMirror {
         bytes += Buffer.byteLength(JSON.stringify(retained.line)) + 1;
         if (bytes > WORK_APPEND_LINES_MAX_BYTES) {
           if (lines.length === 0) {
-            this.#options.log(`工作记录第 ${this.#seq} 条超过上行帧上限`);
-            return this.#stop({ kind: "invalid" });
+            this.#options.trace(`工作记录第 ${this.#seq} 条超过上行帧上限`);
+            return this.#stop({ kind: "rejected_locally", reason: "frame_too_large" });
           }
           // 超限的那条已经记进了 retainer 见过的 id，不重来的话下一帧再送它会被判成重复。
           retainer = createRetainer({ localOnlyToolNames }, start);
@@ -413,7 +443,9 @@ export class WorkMirror {
   #stop(result: WorkAppendOutcome): WorkAppendOutcome {
     this.#rebuild = true;
     this.#halted = result;
-    this.#options.log(`工作记录停止上传：${JSON.stringify(result)}`);
+    this.#options.trace(`工作记录停止上传：${JSON.stringify(result)}`);
+    const notice = haltNotice(result);
+    if (notice !== null) this.#options.notice(notice);
     return result;
   }
 

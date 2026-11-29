@@ -47,6 +47,8 @@ it("Hub 快照原始行和链头不符时拒绝重建", async () => {
       localOnlyToolNames: new Set(),
     }),
     log: () => {},
+    trace: () => {},
+    notice: () => {},
     cold: () => {
       throw new Error("损坏的链不能冷启动掩盖");
     },
@@ -165,6 +167,8 @@ it("含截图和超长输出的服务器重建，与原条目逐条留存过滤�
     append: () => hub.append,
     live: () => ({ hub: { baseUrl: hub.baseUrl }, gateway: { apiKey: "fake-key" }, localOnlyToolNames: new Set() }),
     log: () => {},
+    trace: () => {},
+    notice: () => {},
     cold: () => {
       throw new Error("不应冷启动");
     },
@@ -207,6 +211,8 @@ it("旧会话以当前代际导入两遍，服务器记录和本地文件逐字�
       localOnlyToolNames: new Set<string>(),
     }),
     log: () => {},
+    trace: () => {},
+    notice: () => {},
     cold: () => {
       throw new Error("不应冷启动");
     },
@@ -248,6 +254,8 @@ it("已确认的本地条目分叉后停止上传，下一个 prompt 按服务�
     append: () => hub.append,
     live: () => ({ hub: { baseUrl: hub.baseUrl }, gateway: { apiKey: "fake-key" }, localOnlyToolNames: new Set() }),
     log: () => {},
+    trace: () => {},
+    notice: () => {},
     cold: () => {
       throw new Error("不应冷启动");
     },
@@ -290,6 +298,8 @@ it("本地条数和 id 相同但内容链头分叉时，prompt 必须重建服�
     append: () => hub.append,
     live: () => ({ hub: { baseUrl: hub.baseUrl }, gateway: { apiKey: "fake-key" }, localOnlyToolNames: new Set() }),
     log: () => {},
+    trace: () => {},
+    notice: () => {},
     cold: () => {
       throw new Error("不应冷启动");
     },

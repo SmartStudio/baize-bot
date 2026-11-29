@@ -40,6 +40,8 @@ function setup(
   let localOnlyToolNames: ReadonlySet<string> = new Set();
   const sent: WorkAppend[] = [];
   const logs: string[] = [];
+  const traces: string[] = [];
+  const notices: string[] = [];
   let coldStarts = 0;
   const mirror = new WorkMirror({
     botId: BotId.parse("bot-1"),
@@ -58,6 +60,8 @@ function setup(
       localOnlyToolNames,
     }),
     log: (message) => logs.push(message),
+    trace: (line) => traces.push(line),
+    notice: (text) => notices.push(text),
     cold: () => {
       coldStarts += 1;
     },
@@ -66,6 +70,8 @@ function setup(
     mirror,
     sent,
     logs,
+    traces,
+    notices,
     workDir,
     sessionDir,
     groupDir,
@@ -715,7 +721,8 @@ describe("WorkMirror", () => {
 
     expect(h.sent).toHaveLength(2);
     expect(h.sent.at(-1)?.fromSeq).toBe(1);
-    expect(h.logs.some((line) => line.includes("head_mismatch"))).toBe(true);
+    expect(h.traces.some((line) => line.includes("head_mismatch"))).toBe(true);
+    expect(h.notices, "链头对不上下一条消息自动重建，不打扰用户").toEqual([]);
   });
 
   it("一批条目加起来超过上行帧上限时按字节分批，每帧都在上限以内，条目一条不落", async () => {
@@ -750,11 +757,60 @@ describe("WorkMirror", () => {
       assistant([{ type: "thinking", thinking: "x".repeat(AGENT_FRAME_MAX_BYTES + 1) }], "stop"),
     );
 
-    await expect(h.mirror.flush("turn_end", RunId.parse("run-huge"))).resolves.toEqual({ kind: "invalid" });
-    await expect(h.mirror.flush("turn_end", RunId.parse("run-huge"))).resolves.toEqual({ kind: "invalid" });
+    const tooLarge = { kind: "rejected_locally", reason: "frame_too_large" };
+    await expect(h.mirror.flush("turn_end", RunId.parse("run-huge"))).resolves.toEqual(tooLarge);
+    await expect(h.mirror.flush("turn_end", RunId.parse("run-huge"))).resolves.toEqual(tooLarge);
 
     expect(h.sent).toHaveLength(1);
     expect(h.sent[0]?.lines).toHaveLength(1);
-    expect(h.logs.some((line) => line.includes("超过上行帧上限"))).toBe(true);
+    expect(h.traces.some((line) => line.includes("超过上行帧上限"))).toBe(true);
+    expect(h.logs, "原始原因只进代理日志，不当报错进群").toEqual([]);
+    expect(h.notices, "停流只说一次").toEqual([
+      "这一步的输出太大，没存进工作记录。回复不受影响；这一轮剩下要动外部的步骤先不做，下一条消息接着做时，这一步的细节可能记不得。",
+    ]);
   });
+
+  it.each([
+    [
+      "电脑代理的发件箱积压满了",
+      { kind: "rejected_locally", reason: "outbox_full" },
+      "这台电脑离线太久，积压的输出太多，这一轮的工作过程没存到白泽上。回复不受影响；这一轮剩下要动外部的步骤先不做，下一条消息接着做时，这一轮后面几步可能记不得。",
+    ],
+    [
+      "电脑代理那头单帧截短后仍超限",
+      { kind: "rejected_locally", reason: "frame_too_large" },
+      "这一步的输出太大，没存进工作记录。回复不受影响；这一轮剩下要动外部的步骤先不做，下一条消息接着做时，这一步的细节可能记不得。",
+    ],
+    [
+      "控制面拒收且没说原因",
+      { kind: "invalid" },
+      "这一轮的工作过程没存上。回复不受影响；这一轮剩下要动外部的步骤先不做，下一条消息会从白泽上已存的记录接着做。",
+    ],
+    [
+      "工具连接中途变了且核对不上 Hub",
+      { kind: "invalid", reason: "tool_list_changed" },
+      "这一轮中途工具连接变了，之后的工作过程没存上。回复不受影响；这一轮剩下要动外部的步骤先不做，下一条消息会按新的工具接着做。",
+    ],
+    ["群换到了另一台电脑", { kind: "not_holder" }, null],
+    ["代际已经过期", { kind: "stale_epoch" }, null],
+    ["链头对不上", { kind: "head_mismatch" }, null],
+  ] satisfies [string, WorkAppendOutcome, string | null][])(
+    "停流原因是%s：群里的说法按原因定，原始结果只进代理日志",
+    async (_label, rejection, expected) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response("Hub 不可用", { status: 500 })),
+      );
+      const h = setup(async (frame) => (frame.lines.length > 0 ? rejection : { kind: "ok" }));
+      const manager = await h.mirror.prepare(1, { seq: 0, head: EMPTY_WORK_HEAD }, RunId.parse("run-halt"));
+      appendUser(manager, "一条工作记录");
+
+      await expect(h.mirror.flush("turn_end", RunId.parse("run-halt"))).resolves.toEqual(rejection);
+      await h.mirror.flush("turn_end", RunId.parse("run-halt"));
+
+      expect(h.traces).toEqual([`工作记录停止上传：${JSON.stringify(rejection)}`]);
+      expect(h.logs, "不当报错进群").toEqual([]);
+      expect(h.notices).toEqual(expected === null ? [] : [expected]);
+    },
+  );
 });

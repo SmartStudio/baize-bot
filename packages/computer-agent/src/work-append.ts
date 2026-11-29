@@ -1,7 +1,8 @@
 import type { UplinkAck, UplinkRejection, WorkAppend, WorkAppendResult } from "@baize/shared";
+import type { WorkAppendOutcome } from "@baize/bot-runner";
 import { OversizedUplink } from "./frame-limit.js";
 
-type Result = WorkAppendResult | { readonly kind: "disconnected" };
+type Result = WorkAppendOutcome;
 type Stored = { readonly seq: number; readonly body: WorkAppend };
 
 interface Waiting {
@@ -70,10 +71,10 @@ export class WorkAppendChannel {
           this.#options.send(stored);
         })
         .catch((error: unknown) => {
-          // 运行器已按字节切批，到这里还超限就让镜像停流；回 disconnected 它会拿同一批反复重试。
+          // 运行器已按字节切批，到这里还超限或积压满了就让镜像停流；回 disconnected 它会拿同一批反复重试。
           if (error instanceof OversizedUplink) {
             this.#options.log(error.message);
-            this.#settle(waiting, { kind: "invalid" });
+            this.#settle(waiting, { kind: "rejected_locally", reason: error.reason });
             return;
           }
           this.#settle(waiting, { kind: "disconnected" });

@@ -6,6 +6,8 @@ import { startUpstream } from "../src/upstream.js";
 const poll = { timeout: 15_000, interval: 25 };
 const KiB = 1024;
 const BACKLOG = "…（电脑离线太久，积压的输出太多，后面的已截掉）";
+const HALTED =
+  "这台电脑离线太久，积压的输出太多，这一轮的工作过程没存到白泽上。回复不受影响；这一轮剩下要动外部的步骤先不做，下一条消息接着做时，这一轮后面几步可能记不得。";
 
 it("断线期间发件箱积压超过上限：重连后群里是收短的正文加原因，run 照常收尾记费用，不是报错", async () => {
   let started: Stack | undefined;
@@ -44,8 +46,15 @@ it("断线期间发件箱积压超过上限：重连后群里是收短的正文�
 
     const settled = await bodies();
     const said = settled.flatMap((body) => (body.kind === "bot" ? [body.text] : []));
-    expect(said, stack.agentLog()).toHaveLength(1);
-    const [text = ""] = said;
+    expect(
+      said.filter((line) => line !== HALTED),
+      stack.agentLog(),
+    ).toHaveLength(1);
+    expect(
+      said.filter((line) => line === HALTED),
+      "工作记录停流说一次人话",
+    ).toHaveLength(1);
+    const text = said.find((line) => line !== HALTED) ?? "";
     expect(text.endsWith(BACKLOG)).toBe(true);
     expect(`开头。${long}`.startsWith(text.slice(0, -BACKLOG.length))).toBe(true);
     expect(Buffer.byteLength(text)).toBeLessThanOrEqual(64 * KiB);
@@ -54,10 +63,8 @@ it("断线期间发件箱积压超过上限：重连后群里是收短的正文�
     `;
     expect(run).toMatchObject({ input_tokens: 20, output_tokens: 5 });
     const errors = settled.flatMap((body) => (body.kind === "system" ? [body.text] : []));
-    expect(
-      errors.filter((line) => !line.includes("工作记录停止上传")),
-      "超限只让工作记录停流，正文和 run 都不报错",
-    ).toEqual([]);
+    expect(errors, "超限只让工作记录停流，正文、run 和停流本身都不当报错").toEqual([]);
+    expect(stack.agentLog()).toContain('工作记录停止上传：{"kind":"rejected_locally","reason":"outbox_full"}');
   } finally {
     await started?.close();
     await upstream.close();

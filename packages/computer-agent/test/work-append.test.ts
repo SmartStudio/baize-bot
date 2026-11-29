@@ -122,7 +122,7 @@ describe("工作记录探针的确认通路", () => {
     expect(Object.hasOwn(result, "head")).toBe(false);
   });
 
-  it("整批超过单帧上限时发件箱拒收，探针回 invalid 让镜像停流，不发送也不让代理停机", async () => {
+  it("整批超过单帧上限时发件箱拒收，回本地拒收的单帧超限让镜像停流，不发送也不让代理停机", async () => {
     const directory = await mkdtemp(join(tmpdir(), "baize-work-append-"));
     try {
       const outbox = await ReliableOutbox.open(directory);
@@ -141,10 +141,31 @@ describe("工作记录探针的确认通路", () => {
         },
       });
       const result = await channel.append({ ...probe(), lines: ["x".repeat(AGENT_FRAME_MAX_BYTES)] });
-      expect(result).toEqual({ kind: "invalid" });
+      expect(result).toEqual({ kind: "rejected_locally", reason: "frame_too_large" });
       expect(sent).toEqual([]);
       expect(failures).toEqual([]);
       expect(outbox.pending()).toEqual([]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("发件箱积压超过上限时拒收，回本地拒收的积压满了，和单帧超限分得开", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "baize-work-append-"));
+    try {
+      const outbox = await ReliableOutbox.open(directory, {}, { maxBytes: 64, trimToBytes: 32 });
+      const channel = new WorkAppendChannel({
+        connected: () => true,
+        append: async (body) => ({ seq: (await outbox.append(body)).seq, body }),
+        send: () => {},
+        log: () => {},
+        cancel: () => {},
+        failed: () => {},
+      });
+      await expect(channel.append({ ...probe(), lines: ["一行工作记录"] })).resolves.toEqual({
+        kind: "rejected_locally",
+        reason: "outbox_full",
+      });
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

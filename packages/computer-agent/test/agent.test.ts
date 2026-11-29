@@ -1062,7 +1062,7 @@ describe("电脑代理连控制面", () => {
       cause: "turn_end",
     });
 
-    expect(result).toEqual({ kind: "invalid" });
+    expect(result).toEqual({ kind: "rejected_locally", reason: "outbox_full" });
     expect(printed).toEqual(
       expect.arrayContaining([
         expect.stringMatching(

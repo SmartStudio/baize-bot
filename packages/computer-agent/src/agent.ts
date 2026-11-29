@@ -450,6 +450,7 @@ export function startAgent(options: AgentOptions): AgentHandle {
           dataDir,
           send: report,
           workAppend: (appendFrame) => workAppends.append(appendFrame),
+          log,
           browser: browserConfig,
         };
         if (runner === null) {
