@@ -114,6 +114,7 @@ export function runtimeConfig(): RuntimeConfig {
     gatewayLimits: {
       firstByteTimeoutMs: timeoutMs("GATEWAY_FIRST_BYTE_TIMEOUT_MS", DEFAULT_GATEWAY_LIMITS.firstByteTimeoutMs),
       totalTimeoutMs: timeoutMs("GATEWAY_TOTAL_TIMEOUT_MS", DEFAULT_GATEWAY_LIMITS.totalTimeoutMs),
+      heartbeatIntervalMs: timeoutMs("GATEWAY_HEARTBEAT_INTERVAL_MS", DEFAULT_GATEWAY_LIMITS.heartbeatIntervalMs),
       requestsPerMinute: positiveInteger("GATEWAY_REQUESTS_PER_MINUTE", DEFAULT_GATEWAY_LIMITS.requestsPerMinute),
       burst: positiveInteger("GATEWAY_BURST", DEFAULT_GATEWAY_LIMITS.burst),
     },

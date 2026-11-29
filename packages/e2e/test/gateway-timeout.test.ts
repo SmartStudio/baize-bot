@@ -9,7 +9,7 @@ type RunRow = { readonly ended_at: Date | null };
 
 async function timedOutTurn(
   script: () => Promise<ScriptedTurn>,
-  gatewayTimeouts: { firstByteMs?: number; totalMs?: number },
+  gatewayTimeouts: { firstByteMs?: number; totalMs?: number; heartbeatMs?: number },
 ): Promise<{ readonly system: string | null; readonly requests: number; readonly ended: boolean }> {
   const upstream = await startUpstream(script);
   const stack = await startStack({
@@ -47,13 +47,13 @@ describe("端到端：网关等不到上游，Pi 报错收尾而不是挂住", (
     expect(outcome.requests, "Pi 碰到 504 自己再试三次，之后报错收尾").toBe(4);
   });
 
-  it("上游流到一半不动了，网关在流尾补 error 事件，群里说明超时，run 结束", async () => {
+  it("上游流到一半不动了，网关边等边补心跳，到点在流尾补 error 事件，群里说明超时，run 结束", async () => {
     const outcome = await timedOutTurn(
       async () => ({
         textChunks: ["报告开头", () => new Promise<never>(() => undefined)],
         usage: { input: 1, output: 1 },
       }),
-      { totalMs: 1500 },
+      { totalMs: 1500, heartbeatMs: 100 },
     );
 
     expect(outcome.system).toBe(TIMEOUT_TEXT);

@@ -208,6 +208,7 @@ it("网关超时和限速取环境变量，没设用默认值，只收正整数�
   for (const name of [
     "GATEWAY_FIRST_BYTE_TIMEOUT_MS",
     "GATEWAY_TOTAL_TIMEOUT_MS",
+    "GATEWAY_HEARTBEAT_INTERVAL_MS",
     "GATEWAY_REQUESTS_PER_MINUTE",
     "GATEWAY_BURST",
   ])
@@ -216,11 +217,13 @@ it("网关超时和限速取环境变量，没设用默认值，只收正整数�
 
   vi.stubEnv("GATEWAY_FIRST_BYTE_TIMEOUT_MS", "30000");
   vi.stubEnv("GATEWAY_TOTAL_TIMEOUT_MS", "900000");
+  vi.stubEnv("GATEWAY_HEARTBEAT_INTERVAL_MS", "5000");
   vi.stubEnv("GATEWAY_REQUESTS_PER_MINUTE", "60");
   vi.stubEnv("GATEWAY_BURST", "10");
   expect(runtimeConfig().gatewayLimits).toEqual({
     firstByteTimeoutMs: 30_000,
     totalTimeoutMs: 900_000,
+    heartbeatIntervalMs: 5_000,
     requestsPerMinute: 60,
     burst: 10,
   });
