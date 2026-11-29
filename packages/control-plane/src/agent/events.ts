@@ -49,7 +49,7 @@ import { createDraft, editDraft, proposePlan } from "../repo/drafts.js";
 import { confirmContext } from "../repo/context-window.js";
 import { failRoutineRun, pushRoutineUpdated, routineRunOfRun, type RoutineRunRef } from "../repo/routines.js";
 import { trustedPageUrl } from "../publish/platforms.js";
-import { GATEWAY_TIMEOUT_MARK } from "../http/gateway-limits.js";
+import { gatewayErrorCode } from "../http/gateway-limits.js";
 import { publishFailed, publishSucceeded } from "../publish/settle.js";
 import {
   claimCharge,
@@ -837,11 +837,16 @@ function modelFailureStatus(detail: string): string {
 }
 
 function modelFailureMessage(detail: string): string {
-  if (detail.includes(GATEWAY_TIMEOUT_MARK)) return GATEWAY_TIMEOUT_TEXT;
+  const code = gatewayErrorCode(detail);
+  if (code === "gateway_deadline") return GATEWAY_TIMEOUT_TEXT;
+  if (code === "upstream_deadline")
+    return "模型上游自己处理超时了，网关没有断它，稍后再试；一直这样就找管理员看看上游。";
+  // Node 的 undici 断流时 Pi 只报这一个词：电脑到网关的连接中途断了，不是上游地址或 key 的问题。
+  if (detail.trim() === "terminated") return "电脑到网关的连接中途断了，模型这次没说完，稍后再试。";
   const status = /(?:^|\D)([45]\d{2})(?:\D|$)/.exec(detail)?.[1];
   if (status === "413") return "这次带的内容太大（超过 20 MiB）";
   if (status === "429") return "模型请求太频繁，被限速了，稍后再试。";
-  if (status === "504") return GATEWAY_TIMEOUT_TEXT;
+  if (status === "504") return "模型请求超时了（504），稍后再试。";
   return `模型没回话${modelFailureStatus(detail)}。检查控制面的上游地址、key 和模型映射（.env 里的 UPSTREAM_BASE_URL、UPSTREAM_API_KEY、GATEWAY_MODELS）。`;
 }
 

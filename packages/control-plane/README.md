@@ -981,9 +981,11 @@ Bot 读 GitHub、X（查 issue、搜推文）不直接打平台，打控制面�
 
 ## 模型网关的超时和限速
 
-`/gateway/v1/chat/completions` 等上游有两道表，都在 `http/gateway-limits.ts`，默认值和理由写在 `DEFAULT_GATEWAY_LIMITS` 上，环境变量见 docs/开发.md。首字节（默认 120 秒）从发出请求算到上游回响应头，没到就回中文 504。总时长（默认 600 秒）从发出算到正文流完：非流式正文还没读完时到点同样回 504；流式响应头已经发出去，没法再改状态码，就在流尾补一条 OpenAI 形状的 `data: {"error":{"message":…,"type":"timeout"}}`，SDK 读到它把这次请求当出错，message 原样交给 Pi；认不出格式的正文只能掐断。两种到点都会把上游那条连接一起断掉，电脑那头先断开也一样。
+`/gateway/v1/chat/completions` 等上游有两道表，都在 `http/gateway-limits.ts`，默认值和理由写在 `DEFAULT_GATEWAY_LIMITS` 上，环境变量见 docs/开发.md。首字节（默认 120 秒）从发出请求算到上游回响应头，没到就回中文 504。总时长（默认 600 秒）从发出算到正文流完：非流式正文还没读完时到点同样回 504；流式响应头已经发出去，没法再改状态码，就在流尾补一条 OpenAI 形状的 `data: {"error":{"message":…,"type":"timeout","code":"gateway_deadline"}}`，SDK 读到它把这次请求当出错，message 原样交给 Pi；认不出格式的正文只能掐断。两种到点都会把上游那条连接一起断掉，电脑那头先断开也一样。
 
-运行器报上来的 `model_failed` 里，HTTP 504 带状态码，流尾那条只有文案，所以文案里留了一句固定的「网关等不及先断开了」（`GATEWAY_TIMEOUT_MARK`），`events.ts` 的 `modelFailureMessage` 先认它再找状态码，群里两种都说「模型上游太久没回话或者一次说得太久」。Pi 碰到 504 会自己再试三次（退避 2、4、8 秒，不看 `Retry-After`），首字节一直不来最坏要 4 × 120 秒加 14 秒才报错收尾；流尾那条 Pi 不重试。`packages/e2e/test/gateway-timeout.test.ts` 用真 Pi 钉着这两种都会收尾。
+流式转发期间上游每沉默 15 秒（`heartbeatIntervalMs`），网关往下补一行 `: keepalive` 注释。电脑那头 Node 的 undici 两次收到数据之间超过 300 秒就断流，Pi 这时只报一句 `terminated`，群里没法说清是谁断的；有心跳顶着，流里的沉默一律等到总时长，由网关补的那条事件收尾。心跳只有注释行、不带空行，`rewriteSseBody` 按整行往下吐，插在一个事件的两行之间也不会把它提前结束。非流式和认不出格式的正文不补。
+
+运行器报上来的 `model_failed` 只有 Pi 的 message 一个字符串，SSE 事件里的 `code` 到不了控制面，所以网关把错误码以 `[baize:<码>]` 打头写进 message（`gateway-limits.ts` 的 `gatewayErrorTag`），`events.ts` 的 `modelFailureMessage` 先认标签再找状态码。`gateway_deadline` 是网关自己的两道表到点，群里说「模型上游太久没回话或者一次说得太久」；`upstream_deadline` 是上游自己回了 504、网关照转，群里说上游自己处理超时、网关没有断它。没带标签的 504 只说超时，不说是谁断的；Pi 只报 `terminated` 时说电脑到网关的连接中途断了。码名和流尾那句不能带 timeout、terminated、5xx 这类词，Pi 按 message 正则判断要不要整轮重试，流尾超时被重试的话每次都要再等满总时长。Pi 碰到 504 会自己再试三次（退避 2、4、8 秒，不看 `Retry-After`），首字节一直不来最坏要 4 × 120 秒加 14 秒才报错收尾；流尾那条 Pi 不重试。`packages/e2e/test/gateway-timeout.test.ts` 用真 Pi 钉着这两种都会收尾，流尾那条开着心跳只请求一次。
 
 限速按电脑做令牌桶（`RequestBuckets`），默认每分钟补 600 次、桶容量 120，在认证之后、读请求体之前扣，认证没过的请求不扣。桶空了回中文 429，`Retry-After` 是等到下一个令牌的整秒数。一个 Bot 的会话是串行的，正常多 Bot 并发远到不了这个数，它挡的是泄露的 key 或失控的并发重试；单个会话串行地一直请求挡不住，那要靠预算和用户暂停。桶在内存里，控制面单实例，重启清零。
 

@@ -12,7 +12,7 @@ import { z } from "zod";
 import type { Db } from "../db/client.js";
 import { findComputerByGatewayKey } from "../repo/computers.js";
 import { retryAfterSeconds } from "./auth-limits.js";
-import { GATEWAY_TIMEOUT_MARK, RequestBuckets, type GatewayLimits } from "./gateway-limits.js";
+import { RequestBuckets, gatewayErrorTag, type GatewayLimits } from "./gateway-limits.js";
 import { LANE_FENCE_ERRORS, validateLaneFence } from "./lane-fence.js";
 import { log } from "../log.js";
 import type { StatusCounts } from "./ops-metrics.js";
@@ -141,7 +141,7 @@ export function createGateway(deps: GatewayDeps): Hono<GatewayEnv> {
           status: upstream.status,
           body: errorBody.slice(0, 200),
         });
-        return new Response(JSON.stringify({ error: `模型上游返回 ${upstream.status}，请稍后再试或检查上游配置。` }), {
+        return new Response(JSON.stringify({ error: upstreamErrorMessage(upstream.status) }), {
           status: upstream.status,
           headers: { "content-type": "application/json; charset=UTF-8" },
         });
@@ -153,9 +153,10 @@ export function createGateway(deps: GatewayDeps): Hono<GatewayEnv> {
       }
       const contentType = upstream.headers.get("content-type")?.toLowerCase() ?? "";
       if (contentType.includes("text/event-stream") && upstream.body !== null) {
-        const body = untilDeadline(rewriteSseBody(upstream.body, modelAlias), deadline, (overrun) =>
-          sseError(overrunMessage(overrun, deps.limits)),
-        );
+        const body = untilDeadline(rewriteSseBody(upstream.body, modelAlias), deadline, {
+          tail: (overrun) => sseError(overrunMessage(overrun, deps.limits)),
+          heartbeatMs: deps.limits.heartbeatIntervalMs,
+        });
         return new Response(body, { status: upstream.status, headers });
       }
       if (contentType.includes("application/json")) {
@@ -207,9 +208,16 @@ class Deadline {
 }
 
 function overrunMessage(overrun: Overrun, limits: GatewayLimits): string {
+  const tag = gatewayErrorTag("gateway_deadline");
   return overrun === "first_byte"
-    ? `模型上游 ${seconds(limits.firstByteTimeoutMs)} 秒还没开始回话，${GATEWAY_TIMEOUT_MARK}。稍后再试，一直这样就找管理员看看上游。`
-    : `模型上游这次回话超过 ${seconds(limits.totalTimeoutMs)} 秒还没说完，${GATEWAY_TIMEOUT_MARK}。稍后再试，或者把要做的事拆小一点。`;
+    ? `${tag} 模型上游 ${seconds(limits.firstByteTimeoutMs)} 秒还没开始回话，网关等不及先断开了。稍后再试，一直这样就找管理员看看上游。`
+    : `${tag} 模型上游这次回话超过 ${seconds(limits.totalTimeoutMs)} 秒还没说完，网关等不及先断开了。稍后再试，或者把要做的事拆小一点。`;
+}
+
+function upstreamErrorMessage(status: number): string {
+  return status === 504
+    ? `${gatewayErrorTag("upstream_deadline")} 模型上游自己处理超时，返回了 504。稍后再试，一直这样就找管理员看看上游。`
+    : `模型上游返回 ${status}，请稍后再试或检查上游配置。`;
 }
 
 const seconds = (ms: number): string => String(Math.round(ms / 100) / 10);
@@ -217,8 +225,18 @@ const seconds = (ms: number): string => String(Math.round(ms / 100) / 10);
 /** 形状照 OpenAI 流里的 error 事件，SDK 读到它就当这次请求出错，把 message 原样交给调用方。 */
 function sseError(message: string): Uint8Array {
   // 打头的空行收掉上游可能只转了一半的那个事件，免得错误这行被并进去。
-  return new TextEncoder().encode(`\ndata: ${JSON.stringify({ error: { message, type: "timeout" } })}\n\n`);
+  return new TextEncoder().encode(
+    `\ndata: ${JSON.stringify({ error: { message, type: "timeout", code: "gateway_deadline" } })}\n\n`,
+  );
 }
+
+// 只有注释行、不带空行：rewriteSseBody 按整行往下吐，插在任意两行之间都不会提前结束一个事件。
+const HEARTBEAT = new TextEncoder().encode(": keepalive\n");
+
+type SseTail = {
+  readonly tail: (overrun: Overrun) => Uint8Array;
+  readonly heartbeatMs: number;
+};
 
 /**
  * 正文转给电脑期间总时长到了，响应头早已发出去，没法再改成 504：流式的在末尾补一个 error 事件好好收尾，
@@ -227,22 +245,29 @@ function sseError(message: string): Uint8Array {
 function untilDeadline(
   body: ReadableStream<Uint8Array>,
   deadline: Deadline,
-  tail: ((overrun: Overrun) => Uint8Array) | null,
+  sse: SseTail | null,
 ): ReadableStream<Uint8Array> {
   const reader = body.getReader();
+  let pending: Promise<ReadableStreamReadResult<Uint8Array>> | null = null;
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
-      let chunk: ReadableStreamReadResult<Uint8Array>;
+      pending ??= reader.read();
+      let chunk: ReadableStreamReadResult<Uint8Array> | "heartbeat";
       try {
-        chunk = await reader.read();
+        chunk = sse === null ? await pending : await withHeartbeat(pending, sse.heartbeatMs);
       } catch (error) {
         deadline.clear();
         const overrun = deadline.overrun();
-        if (overrun === null || tail === null) throw error;
-        controller.enqueue(tail(overrun));
+        if (overrun === null || sse === null) throw error;
+        controller.enqueue(sse.tail(overrun));
         controller.close();
         return;
       }
+      if (chunk === "heartbeat") {
+        controller.enqueue(HEARTBEAT);
+        return;
+      }
+      pending = null;
       if (chunk.done) {
         deadline.clear();
         controller.close();
@@ -255,6 +280,18 @@ function untilDeadline(
       await reader.cancel(reason);
     },
   });
+}
+
+async function withHeartbeat<T>(read: Promise<T>, heartbeatMs: number): Promise<T | "heartbeat"> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const beat = new Promise<"heartbeat">((resolve) => {
+    timer = setTimeout(() => resolve("heartbeat"), heartbeatMs);
+  });
+  try {
+    return await Promise.race([read, beat]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function bearerToken(header: string | undefined): string | null {

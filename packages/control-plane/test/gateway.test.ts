@@ -211,7 +211,13 @@ async function startSilentUpstream(): Promise<{
   };
 }
 
-async function startDripUpstream(options: { kind: "sse" | "json"; intervalMs: number; pieces?: number }): Promise<{
+async function startDripUpstream(options: {
+  kind: "sse" | "json";
+  intervalMs: number;
+  pieces?: number;
+  /** 吐完 pieces 片之后不收尾，一直挂着。 */
+  hang?: boolean;
+}): Promise<{
   readonly baseUrl: string;
   readonly disconnected: Promise<void>;
   close(): Promise<void>;
@@ -229,6 +235,7 @@ async function startDripUpstream(options: { kind: "sse" | "json"; intervalMs: nu
       const timer = setInterval(() => {
         if (options.pieces !== undefined && sent === options.pieces) {
           clearInterval(timer);
+          if (options.hang === true) return;
           res.end(options.kind === "sse" ? "data: [DONE]\n\n" : "}");
           return;
         }
@@ -528,6 +535,23 @@ describe("转发", () => {
     expect(body.error).not.toContain("<");
   });
 
+  it("上游自己回 504，状态码照转，message 带上游超时的标签，和网关自己的超时分开", async () => {
+    const upstream = await startUpstream({
+      status: 504,
+      raw: { body: "<html><body>504 Gateway Time-out</body></html>", contentType: "text/html" },
+    });
+    cleanups.push(() => upstream.close());
+    const r = await rig({ upstream });
+
+    const response = await r.call("/chat/completions", authed(r.key, chatBody()));
+
+    expect(response.status).toBe(504);
+    const body = (await response.json()) as { error: string };
+    expect(body.error.startsWith("[baize:upstream_deadline] "), body.error).toBe(true);
+    expect(body.error).toContain("模型上游自己处理超时");
+    expect(body.error).not.toContain("gateway_deadline");
+  });
+
   it("上游连不上返回 502 并说人话", async () => {
     const r = await rig({ upstreamBaseUrl: await deadUpstreamUrl() });
 
@@ -603,6 +627,7 @@ describe("上游超时", () => {
 
     expect(response.status).toBe(504);
     const body = (await response.json()) as { error: string };
+    expect(body.error.startsWith("[baize:gateway_deadline] "), body.error).toBe(true);
     expect(body.error).toContain("模型上游 0.4 秒还没开始回话");
     expect(elapsed, "首字节时限到了才断").toBeGreaterThanOrEqual(400);
     expect(elapsed, "是首字节那道表断的，不是总时长").toBeLessThan(DEFAULT_GATEWAY_LIMITS.totalTimeoutMs);
@@ -623,6 +648,47 @@ describe("上游超时", () => {
     expect(text).toContain("片4");
     expect(text).toContain("data: [DONE]");
     expect(text).not.toContain('"error"');
+    expect(text, "上游一直在说，用不着心跳").not.toContain(": keepalive");
+  });
+
+  it("流里上游不说话，网关按心跳间隔补注释行，到总时长仍由网关补超时事件收尾", async () => {
+    const upstream = await startDripUpstream({ kind: "sse", intervalMs: 20, pieces: 1, hang: true });
+    cleanups.push(() => upstream.close());
+    const r = await rig({
+      upstreamBaseUrl: upstream.baseUrl,
+      gatewayLimits: { totalTimeoutMs: 1200, heartbeatIntervalMs: 100 },
+    });
+
+    const response = await r.call("/chat/completions", authed(r.key, chatBody({ stream: true })));
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    let last = performance.now();
+    let longestGap = 0;
+    for (;;) {
+      const chunk = await reader.read();
+      const now = performance.now();
+      if (chunk.done) break;
+      if (text !== "") longestGap = Math.max(longestGap, now - last);
+      last = now;
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+
+    expect(text, "沉默之前那片照转").toContain("片0");
+    expect(text.match(/^: keepalive$/gm)?.length ?? 0, "沉默 1 秒多，心跳不止一次").toBeGreaterThanOrEqual(5);
+    expect(longestGap, "电脑这头收到数据的最长间隔被心跳压在间隔附近").toBeLessThan(500);
+    const events = text.split("\n\n").filter((event) => event.trim() !== "");
+    const lastData =
+      events
+        .at(-1)
+        ?.split("\n")
+        .find((line) => line.startsWith("data: ")) ?? "";
+    const error = (JSON.parse(lastData.slice("data: ".length)) as { error: { message: string; code: string } }).error;
+    expect(error.code).toBe("gateway_deadline");
+    expect(error.message.startsWith("[baize:gateway_deadline] "), error.message).toBe(true);
+    expect(error.message).toContain("超过 1.2 秒还没说完");
+    await Promise.race([upstream.disconnected, rejectAfter(2000, "流到点收尾了，上游那条连接还挂着")]);
   });
 
   it("上游流式一直吐，总时长到了在流尾补一条中文 error 事件，并断开上游", async () => {

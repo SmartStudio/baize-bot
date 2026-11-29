@@ -75,7 +75,11 @@ export type StackOptions = {
   readonly pokerSeed?: () => string;
   /** 换掉进程内电脑代理的助理 Chrome。不给就是真 Chrome，只在 Bot 要用浏览器时才起。 */
   readonly makeChrome?: AgentOptions["makeChrome"];
-  readonly gatewayTimeouts?: { readonly firstByteMs?: number; readonly totalMs?: number };
+  readonly gatewayTimeouts?: {
+    readonly firstByteMs?: number;
+    readonly totalMs?: number;
+    readonly heartbeatMs?: number;
+  };
 };
 
 /** 拿到控制面端口后由调用方完成注册，回 `name=value` 形式的登录 cookie。 */
@@ -187,6 +191,7 @@ export async function startStack(options: StackOptions): Promise<Stack> {
     process.env["TOOL_SECRET_KEY"] = randomBytes(32).toString("hex");
     setOrDelete("GATEWAY_FIRST_BYTE_TIMEOUT_MS", options.gatewayTimeouts?.firstByteMs);
     setOrDelete("GATEWAY_TOTAL_TIMEOUT_MS", options.gatewayTimeouts?.totalMs);
+    setOrDelete("GATEWAY_HEARTBEAT_INTERVAL_MS", options.gatewayTimeouts?.heartbeatMs);
 
     // 端口交给系统分配，同一台机器上别的进程占着 3001 也不影响。
     const server = await startServer({
