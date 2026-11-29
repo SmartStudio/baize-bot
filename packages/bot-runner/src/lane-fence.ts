@@ -12,7 +12,12 @@ import type { GateDecision } from "./gate.js";
 
 type Prompt = Extract<ControlToAgent, { type: "prompt" }>;
 
-export type WorkAppendOutcome = WorkAppendResult | { readonly kind: "disconnected" };
+/** 电脑代理本地就没收下这帧，控制面没见过它：发件箱积压超过上限，或截短后仍超过单帧上限。 */
+export interface LocalWorkRejection {
+  readonly kind: "rejected_locally";
+  readonly reason: "outbox_full" | "frame_too_large";
+}
+export type WorkAppendOutcome = WorkAppendResult | LocalWorkRejection | { readonly kind: "disconnected" };
 export type WorkAppender = (frame: WorkAppend) => Promise<WorkAppendOutcome>;
 
 export interface LaneSessionFence {

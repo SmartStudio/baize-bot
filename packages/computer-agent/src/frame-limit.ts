@@ -1,4 +1,5 @@
 import { AGENT_FRAME_MAX_BYTES, type AgentToControl, type JsonValue, type ToolView } from "@baize/shared";
+import type { LocalWorkRejection } from "@baize/bot-runner";
 
 const CLIPPED = "…（内容过长，后面的已截掉）";
 const VIEW_TEXT_MAX_BYTES = 4096;
@@ -6,7 +7,14 @@ const BACKLOG_CLIPPED = "…（电脑离线太久，积压的输出太多，后�
 const BACKLOG_TEXT_MAX_BYTES = 64 * 1024;
 const BACKLOG_DETAIL_MAX_BYTES = 4 * 1024;
 
-export class OversizedUplink extends Error {}
+export class OversizedUplink extends Error {
+  readonly reason: LocalWorkRejection["reason"];
+
+  constructor(message: string, reason: LocalWorkRejection["reason"]) {
+    super(message);
+    this.reason = reason;
+  }
+}
 
 export type FittedUplink =
   | { readonly kind: "fit"; readonly body: AgentToControl }

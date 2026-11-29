@@ -331,13 +331,15 @@ export class ReliableOutbox {
     if (fitted.kind === "dropped") {
       // 工作记录不拖累 run：探针回 invalid，镜像自己停流。
       if (body.type === "work_append")
-        return Promise.reject(new OversizedUplink(`${body.type} 截短后仍超过单帧上限，不进发件箱`));
+        return Promise.reject(new OversizedUplink(`${body.type} 截短后仍超过单帧上限，不进发件箱`, "frame_too_large"));
       this.#hooks.log?.(`${body.type} 截短后仍超过单帧上限，换成一条报错发给控制面`);
       if (fitted.notice.runId !== undefined) this.#hooks.dropped?.(fitted.notice.runId);
     }
     const entry: StoredUplink = { seq: this.#next, body: stored };
     if (body.type === "work_append" && this.#bytes + lineBytes(entry) > this.#limits.maxBytes)
-      return Promise.reject(new OversizedUplink(`发件箱积压已有 ${this.#bytes} 字节，work_append 不进发件箱`));
+      return Promise.reject(
+        new OversizedUplink(`发件箱积压已有 ${this.#bytes} 字节，work_append 不进发件箱`, "outbox_full"),
+      );
     this.#next += 1;
     this.#frames.push(entry);
     this.#track(entry);

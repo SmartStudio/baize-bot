@@ -83,6 +83,7 @@ export { publishDraft, type PublisherDeps, XIAOHONGSHU_PAGES } from "./publisher
 export { cliHomeDir } from "./contained.js";
 export { sandboxKind, terminalSpawn, type TerminalSpawn } from "./sandbox.js";
 export { type ActiveRun, createTopicTools, type GroupMember, renderTaskCard } from "./topic.js";
+export type { LocalWorkRejection, WorkAppendOutcome } from "./lane-fence.js";
 
 export interface RunnerConfig {
   readonly computerId: ComputerId;
@@ -105,6 +106,8 @@ export interface RunnerConfig {
   readonly preferences: ConfigMessage["preferences"];
   readonly send: (message: AgentToControl) => void;
   readonly workAppend?: WorkAppender;
+  /** 代理日志，不进群。工作记录停流的原始结果写这里。 */
+  readonly log?: (line: string) => void;
   /** 每个 Bot 的 Pi 目录建在这下面。Pi 的四个落盘点全部显式钉死，不碰 ~/.pi。 */
   readonly dataDir: string;
   /** 扩展工具的注册点。`src/topic.ts` 那组主题任务工具由运行器自己挂，排在这些之后。 */
@@ -1064,6 +1067,19 @@ export function createRunner(config: RunnerConfig): Runner {
         if (mirror === undefined) {
           const dirs = ensureBotDirs(bot.dirs);
           const groupDir = groupSessionDir(dirs, lane.groupId);
+          const sayInActiveRun = (text: string): boolean => {
+            const runId = lane.active?.run.runId;
+            if (runId === undefined) return false;
+            config.send({
+              type: "bot_text_done",
+              botId: bot.botId,
+              groupId: lane.groupId,
+              runId,
+              messageId: MessageId.parse(crypto.randomUUID()),
+              text,
+            });
+            return true;
+          };
           mirror = new WorkMirror({
             botId: bot.botId,
             groupId: lane.groupId,
@@ -1085,17 +1101,12 @@ export function createRunner(config: RunnerConfig): Runner {
               };
             },
             log: (detail) => fail("runner_failed", detail, lane.groupId),
+            trace: (line) => config.log?.(line),
+            notice: (text) => {
+              if (!sayInActiveRun(text)) config.log?.(`没有进行中的 run，这句没进群：${text}`);
+            },
             cold: () => {
-              const runId = lane.active?.run.runId;
-              if (runId !== undefined)
-                config.send({
-                  type: "bot_text_done",
-                  botId: bot.botId,
-                  groupId: lane.groupId,
-                  runId,
-                  messageId: MessageId.parse(crypto.randomUUID()),
-                  text: "这台电脑读不了之前的记录",
-                });
+              sayInActiveRun("这台电脑读不了之前的记录");
             },
           });
           lane.mirrors.set(stream, mirror);
