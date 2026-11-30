@@ -5,6 +5,7 @@ import {
   type ComputerId,
   type GatewayModels,
   type GroupId,
+  type UserId,
 } from "@baize/shared";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -15,7 +16,7 @@ import { retryAfterSeconds } from "./auth-limits.js";
 import { RequestBuckets, gatewayErrorTag, type GatewayLimits } from "./gateway-limits.js";
 import { LANE_FENCE_ERRORS, validateLaneFence } from "./lane-fence.js";
 import { log } from "../log.js";
-import type { StatusCounts } from "./ops-metrics.js";
+import type { GatewayTimings, StatusCounts } from "./ops-metrics.js";
 
 export const GATEWAY_PATH = "/gateway/v1";
 const MAX_REQUEST_BODY_BYTES = 20 * 1024 * 1024;
@@ -32,9 +33,12 @@ export type GatewayDeps = {
   readonly upstreamApiKey: string;
   readonly limits: GatewayLimits;
   readonly responses: StatusCounts;
+  readonly timings: GatewayTimings;
 };
 
-type GatewayEnv = { Variables: { computerId: ComputerId; lane: { botId: BotId; groupId: GroupId } } };
+type GatewayEnv = {
+  Variables: { computerId: ComputerId; ownerId: UserId; lane: { botId: BotId; groupId: GroupId } };
+};
 
 // 白名单而不是黑名单：上游的组织标识、Set-Cookie 这类头不该漏给电脑，
 // 而黑名单挡不住上游以后新加的头。压缩、长度、分块也顺带落在名单外，那几项由我们这边重新定。
@@ -53,7 +57,11 @@ const CompletionRequest = z.object({}).passthrough();
  */
 export function createGateway(deps: GatewayDeps): Hono<GatewayEnv> {
   const app = new Hono<GatewayEnv>();
-  const buckets = new RequestBuckets(deps.limits);
+  const computerBuckets = new RequestBuckets<ComputerId>(deps.limits);
+  const userBuckets = new RequestBuckets<UserId>({
+    requestsPerMinute: deps.limits.userRequestsPerMinute,
+    burst: deps.limits.userBurst,
+  });
 
   app.use("/chat/completions", async (c, next) => {
     await next();
@@ -67,6 +75,7 @@ export function createGateway(deps: GatewayDeps): Hono<GatewayEnv> {
     const fence = await validateLaneFence(deps.db, computer, c.req.header("x-baize-lane"));
     if (fence.kind !== "ok") return c.json({ error: LANE_FENCE_ERRORS[fence.kind] }, 409);
     c.set("computerId", computer.id);
+    c.set("ownerId", computer.ownerId);
     c.set("lane", fence.lane);
     await next();
   });
@@ -81,10 +90,25 @@ export function createGateway(deps: GatewayDeps): Hono<GatewayEnv> {
   app.post(
     "/chat/completions",
     async (c, next) => {
-      const waitMs = buckets.take(c.get("computerId"));
-      if (waitMs === null) return next();
-      c.header("Retry-After", String(retryAfterSeconds(waitMs)));
-      return c.json({ error: "这台电脑请求模型太频繁，网关先挡一下，稍后再试" }, 429);
+      const computerId = c.get("computerId");
+      const ownerId = c.get("ownerId");
+      const computerWait = computerBuckets.wait(computerId);
+      const userWait = userBuckets.wait(ownerId);
+      if (computerWait === 0 && userWait === 0) {
+        computerBuckets.take(computerId);
+        userBuckets.take(ownerId);
+        return next();
+      }
+      c.header("Retry-After", String(retryAfterSeconds(Math.max(computerWait, userWait))));
+      return c.json(
+        {
+          error:
+            computerWait > 0
+              ? "这台电脑请求模型太频繁，网关先挡一下，稍后再试"
+              : "你名下的电脑合起来请求模型太频繁，网关先挡一下，稍后再试",
+        },
+        429,
+      );
     },
     bodyLimit({
       maxSize: MAX_REQUEST_BODY_BYTES,
@@ -101,7 +125,7 @@ export function createGateway(deps: GatewayDeps): Hono<GatewayEnv> {
       const upstreamModel = deps.models[purpose];
 
       const client = c.req.raw.signal;
-      const deadline = new Deadline(deps.limits, client);
+      const deadline = new Deadline(deps.limits, client, deps.timings);
       const timedOut = (error: unknown): Response => {
         deadline.clear();
         if (client.aborted) throw error;
@@ -185,21 +209,45 @@ class Deadline {
   readonly #timeout = new AbortController();
   readonly #firstByte: ReturnType<typeof setTimeout>;
   readonly #total: ReturnType<typeof setTimeout>;
+  readonly #startedAt = performance.now();
+  #firstByteSeen = false;
+  #finished = false;
   readonly signal: AbortSignal;
 
-  constructor(limits: GatewayLimits, client: AbortSignal) {
-    this.#firstByte = setTimeout(() => this.#timeout.abort("first_byte"), limits.firstByteTimeoutMs);
+  constructor(
+    limits: GatewayLimits,
+    client: AbortSignal,
+    private readonly timings: GatewayTimings,
+  ) {
+    this.#firstByte = setTimeout(() => {
+      this.#observeFirstByte();
+      this.#timeout.abort("first_byte");
+    }, limits.firstByteTimeoutMs);
     this.#total = setTimeout(() => this.#timeout.abort("total"), limits.totalTimeoutMs);
     this.signal = AbortSignal.any([client, this.#timeout.signal]);
   }
 
   responded(): void {
     clearTimeout(this.#firstByte);
+    this.#observeFirstByte();
   }
 
   clear(): void {
     clearTimeout(this.#firstByte);
     clearTimeout(this.#total);
+    if (this.#finished) return;
+    this.#finished = true;
+    this.timings.request.observe(this.#elapsedSeconds());
+  }
+
+  #observeFirstByte(): void {
+    if (this.#firstByteSeen) return;
+    this.#firstByteSeen = true;
+    this.timings.firstByte.observe(this.#elapsedSeconds());
+  }
+
+  #elapsedSeconds(): number {
+    return (performance.now() - this.#startedAt) / 1000;
   }
 
   overrun(): Overrun | null {

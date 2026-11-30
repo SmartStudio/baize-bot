@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_PATH } from "../src/http/gateway.js";
+import { ensureComputer } from "../src/repo/computers.js";
 import { DEFAULT_GATEWAY_LIMITS, type GatewayLimits } from "../src/http/gateway-limits.js";
 import { startTestServer, type TestServer } from "./helpers/client.js";
 import { createTestDb, type TestDb } from "./helpers/db.js";
@@ -25,6 +26,7 @@ type Rig = {
   /** 电脑握手时下发给它的网关 key 明文。 */
   readonly key: string;
   readonly laneHeader: string;
+  readonly owner: Owner;
   call(path: string, init?: RequestInit): Promise<Response>;
 };
 
@@ -67,15 +69,32 @@ async function rig(options: GatewayRigOptions = {}): Promise<Rig> {
   };
 }
 
-async function seatComputer(
-  server: TestServer,
-  database: TestDb,
-): Promise<Pick<Rig, "computerId" | "token" | "key" | "laneHeader">> {
-  const user = await makeUser(database.db);
-  const computer = await makeComputer(database.db, user.id);
-  const client = server.client();
-  expect((await client.login(user.email, PASSWORD)).status).toBe(200);
+type Seated = Pick<Rig, "computerId" | "token" | "key" | "laneHeader"> & { readonly owner: Owner };
+type Owner = { readonly user: Awaited<ReturnType<typeof makeUser>>; readonly client: ReturnType<TestServer["client"]> };
+
+/** 不给 owner 就新建一个用户和他的本机电脑；给了就在这个用户名下再接一台云电脑。 */
+async function seatComputer(server: TestServer, database: TestDb, sameOwner?: Owner): Promise<Seated> {
+  let owner: Owner;
+  let computer: { computerId: ComputerId; token: string };
+  if (sameOwner === undefined) {
+    const user = await makeUser(database.db);
+    computer = await makeComputer(database.db, user.id);
+    owner = { user, client: server.client() };
+    expect((await owner.client.login(user.email, PASSWORD)).status).toBe(200);
+  } else {
+    owner = sameOwner;
+    const remote = await ensureComputer(database.db, owner.user.id, "remote");
+    if (remote.token === null) throw new Error("这个用户已经有云电脑了，拿不到 token 明文");
+    computer = { computerId: remote.computer.id, token: remote.token };
+  }
+  const client = owner.client;
   const created = CreateBotResponse.parse(await (await client.post("/api/bots", { name: "网关测试" })).json());
+  if (sameOwner !== undefined) {
+    const chosen = await client.request("PUT", `/api/groups/${created.group.id}/bots/${created.bot.id}/computer`, {
+      kind: "remote",
+    });
+    expect(chosen.status, "这个群的 Bot 改派到云电脑").toBe(204);
+  }
   const { agent, config } = await helloAgent(server.server.port, computer.computerId, computer.token);
   cleanups.push(async () => agent.close());
   expect((await client.post(`/api/groups/${created.group.id}/messages`, { text: "建立网关调用道" })).status).toBe(201);
@@ -92,7 +111,7 @@ async function seatComputer(
     outputTokens: 0,
   });
   await agent.ack(prompt.runId);
-  return { computerId: computer.computerId, token: computer.token, key: config.modelGateway.apiKey, laneHeader };
+  return { computerId: computer.computerId, token: computer.token, key: config.modelGateway.apiKey, laneHeader, owner };
 }
 
 function chatBody(extra: Record<string, unknown> = {}): RequestInit {
@@ -752,6 +771,47 @@ describe("限速", () => {
     expect((await r.call("/chat/completions", authed(other.key, chatBody()))).status, "桶按电脑分").toBe(200);
   });
 
+  it("同一用户的两台电脑合用一个用户桶，打满回 429 说是名下电脑合起来太频繁，别的用户不受影响", async () => {
+    const upstream = await startUpstream({ json: { id: "chatcmpl-1", choices: [] } });
+    cleanups.push(() => upstream.close());
+    const r = await rig({ upstream, gatewayLimits: { burst: 10, userBurst: 3, userRequestsPerMinute: 1 } });
+    const remote = await seatComputer(r.server, r.database, r.owner);
+
+    for (let index = 0; index < 2; index += 1) {
+      expect((await r.call("/chat/completions", authed(r.key, chatBody()))).status, `本机第 ${index + 1} 次`).toBe(200);
+    }
+    expect((await r.call("/chat/completions", authed(remote.key, chatBody()))).status, "用户桶第 3 次").toBe(200);
+    const limited = await r.call("/chat/completions", authed(remote.key, chatBody()));
+
+    expect(limited.status, "云电脑自己的桶还剩 9 次，挡它的是用户桶").toBe(429);
+    expect(limited.headers.get("retry-after")).toBe("60");
+    expect(((await limited.json()) as { error: string }).error).toContain("你名下的电脑合起来请求模型太频繁");
+    expect(upstream.calls).toHaveLength(3);
+
+    const other = await seatComputer(r.server, r.database);
+    expect((await r.call("/chat/completions", authed(other.key, chatBody()))).status, "桶按用户分").toBe(200);
+  });
+
+  it("被电脑桶挡下的请求不扣用户桶，同一用户的另一台电脑照常能用", async () => {
+    const upstream = await startUpstream({ json: { id: "chatcmpl-1", choices: [] } });
+    cleanups.push(() => upstream.close());
+    const r = await rig({
+      upstream,
+      gatewayLimits: { burst: 1, requestsPerMinute: 1, userBurst: 2, userRequestsPerMinute: 1 },
+    });
+    const remote = await seatComputer(r.server, r.database, r.owner);
+
+    expect((await r.call("/chat/completions", authed(r.key, chatBody()))).status).toBe(200);
+    const limited = await r.call("/chat/completions", authed(r.key, chatBody()));
+    expect(limited.status).toBe(429);
+    expect(((await limited.json()) as { error: string }).error).toContain("这台电脑请求模型太频繁");
+
+    expect(
+      (await r.call("/chat/completions", authed(remote.key, chatBody()))).status,
+      "用户桶 2 次只用掉 1 次，挡下的那次没扣",
+    ).toBe(200);
+  });
+
   it("认证没过的请求不扣令牌", async () => {
     const upstream = await startUpstream({ json: { id: "chatcmpl-1", choices: [] } });
     cleanups.push(() => upstream.close());
@@ -782,6 +842,30 @@ describe("运维", () => {
       ['baize_gateway_responses_total{code="429"}', 1],
       ['baize_gateway_responses_total{code="504"}', 1],
     ]);
+  });
+
+  it("转出去的请求把首字节和整次耗时记进 /metrics 的直方图，挡在网关门口的不记", async () => {
+    const upstream = await startDripUpstream({ kind: "sse", intervalMs: 400, pieces: 3 });
+    cleanups.push(() => upstream.close());
+    const r = await rig({
+      upstreamBaseUrl: upstream.baseUrl,
+      gatewayLimits: { burst: 1, requestsPerMinute: 1 },
+      metricsToken: "metrics-token-for-tests",
+    });
+
+    const response = await r.call("/chat/completions", authed(r.key, chatBody({ stream: true })));
+    expect(await response.text()).toContain("data: [DONE]");
+    expect((await r.call("/chat/completions", authed(r.key, chatBody()))).status).toBe(429);
+    expect((await r.call("/chat/completions", authed("made-up-key", chatBody()))).status).toBe(401);
+
+    const samples = await scrapeMetrics(r.server.server.port, "metrics-token-for-tests");
+    expect(samples.get("baize_gateway_first_byte_seconds_count"), "429 和 401 没转出去").toBe(1);
+    expect(samples.get('baize_gateway_first_byte_seconds_bucket{le="1"}'), "响应头立刻就回").toBe(1);
+    expect(samples.get("baize_gateway_request_seconds_count")).toBe(1);
+    expect(samples.get('baize_gateway_request_seconds_bucket{le="1"}'), "三片间隔 400ms，整次超过 1 秒").toBe(0);
+    expect(samples.get('baize_gateway_request_seconds_bucket{le="5"}')).toBe(1);
+    expect(samples.get('baize_gateway_request_seconds_bucket{le="+Inf"}')).toBe(1);
+    expect(samples.get("baize_gateway_request_seconds_sum")).toBeGreaterThan(1.2);
   });
 
   it("上游失败时把收到的 Authorization 原样回显，控制面日志里既没有网关 key 也没有上游 key", async () => {
