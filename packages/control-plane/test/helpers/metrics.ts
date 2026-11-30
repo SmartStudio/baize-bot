@@ -9,15 +9,16 @@ export async function scrapeMetrics(port: number, token: string): Promise<Readon
   const typed = new Set<string>();
   for (const line of (await response.text()).split("\n")) {
     if (line === "" || line.startsWith("# HELP ")) continue;
-    const type = /^# TYPE (\w+) (gauge|counter)$/u.exec(line);
+    const type = /^# TYPE (\w+) (gauge|counter|histogram)$/u.exec(line);
     if (type?.[1] !== undefined) {
       typed.add(type[1]);
       continue;
     }
-    const sample = /^(\w+)(\{[^}]*\})? (\d+)$/u.exec(line);
+    const sample = /^(\w+)(\{[^}]*\})? (\d+(?:\.\d+)?(?:e[+-]?\d+)?)$/u.exec(line);
     expect(sample, `不是合法的样本行：${line}`).not.toBeNull();
     const [, name = "", labels = "", value = ""] = sample ?? [];
-    expect(typed.has(name), `${name} 前面没有 TYPE`).toBe(true);
+    const family = name.replace(/_(bucket|sum|count)$/u, "");
+    expect(typed.has(name) || typed.has(family), `${name} 前面没有 TYPE`).toBe(true);
     samples.set(`${name}${labels}`, Number(value));
   }
   return samples;

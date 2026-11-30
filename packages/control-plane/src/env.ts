@@ -117,6 +117,11 @@ export function runtimeConfig(): RuntimeConfig {
       heartbeatIntervalMs: timeoutMs("GATEWAY_HEARTBEAT_INTERVAL_MS", DEFAULT_GATEWAY_LIMITS.heartbeatIntervalMs),
       requestsPerMinute: positiveInteger("GATEWAY_REQUESTS_PER_MINUTE", DEFAULT_GATEWAY_LIMITS.requestsPerMinute),
       burst: positiveInteger("GATEWAY_BURST", DEFAULT_GATEWAY_LIMITS.burst),
+      userRequestsPerMinute: positiveInteger(
+        "GATEWAY_USER_REQUESTS_PER_MINUTE",
+        DEFAULT_GATEWAY_LIMITS.userRequestsPerMinute,
+      ),
+      userBurst: positiveInteger("GATEWAY_USER_BURST", DEFAULT_GATEWAY_LIMITS.userBurst),
     },
     priceInputPerM: price("PRICE_INPUT_PER_M"),
     priceOutputPerM: price("PRICE_OUTPUT_PER_M"),

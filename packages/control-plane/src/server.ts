@@ -22,7 +22,7 @@ import {
   type RuntimeConfig,
 } from "./env.js";
 import { createApp } from "./http/app.js";
-import { StatusCounts } from "./http/ops-metrics.js";
+import { DurationHistogram, StatusCounts } from "./http/ops-metrics.js";
 import { concealed, log, redactInLog } from "./log.js";
 import { countRunsByState } from "./repo/runs.js";
 import { countPendingContinuations } from "./agent/continuation.js";
@@ -165,6 +165,7 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   // 网页往上只发输入、结束和看密码，最大的是 2000 字的整段上屏，64KB 绰绰有余。
   const viewers = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
   const gatewayResponses = new StatusCounts();
+  const gatewayTimings = { firstByte: new DurationHistogram(), request: new DurationHistogram() };
 
   const app = createApp({
     db: options.db,
@@ -183,6 +184,7 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
       upstreamApiKey: config.upstreamApiKey,
       limits: config.gatewayLimits,
       responses: gatewayResponses,
+      timings: gatewayTimings,
     },
     opsMetrics: {
       token: config.metricsToken,
@@ -190,6 +192,8 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
         computersOnline: agents.onlineComputerIds().length,
         runs: await countRunsByState(options.db),
         gatewayResponses: gatewayResponses.snapshot(),
+        gatewayFirstByte: gatewayTimings.firstByte.snapshot(),
+        gatewayRequest: gatewayTimings.request.snapshot(),
         continuationBacklog: await countPendingContinuations(options.db),
         websockets: { agent: agentSockets.clients.size, push: clients.clients.size, live: viewers.clients.size },
       }),

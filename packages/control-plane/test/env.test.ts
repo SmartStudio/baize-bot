@@ -211,6 +211,8 @@ it("网关超时和限速取环境变量，没设用默认值，只收正整数�
     "GATEWAY_HEARTBEAT_INTERVAL_MS",
     "GATEWAY_REQUESTS_PER_MINUTE",
     "GATEWAY_BURST",
+    "GATEWAY_USER_REQUESTS_PER_MINUTE",
+    "GATEWAY_USER_BURST",
   ])
     vi.stubEnv(name, "");
   expect(runtimeConfig().gatewayLimits).toEqual(DEFAULT_GATEWAY_LIMITS);
@@ -220,12 +222,16 @@ it("网关超时和限速取环境变量，没设用默认值，只收正整数�
   vi.stubEnv("GATEWAY_HEARTBEAT_INTERVAL_MS", "5000");
   vi.stubEnv("GATEWAY_REQUESTS_PER_MINUTE", "60");
   vi.stubEnv("GATEWAY_BURST", "10");
+  vi.stubEnv("GATEWAY_USER_REQUESTS_PER_MINUTE", "90");
+  vi.stubEnv("GATEWAY_USER_BURST", "15");
   expect(runtimeConfig().gatewayLimits).toEqual({
     firstByteTimeoutMs: 30_000,
     totalTimeoutMs: 900_000,
     heartbeatIntervalMs: 5_000,
     requestsPerMinute: 60,
     burst: 10,
+    userRequestsPerMinute: 90,
+    userBurst: 15,
   });
 
   vi.stubEnv("GATEWAY_BURST", "0");

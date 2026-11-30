@@ -1,5 +1,6 @@
 import { CreateBotResponse } from "@baize/shared";
 import { afterEach, expect, it } from "vitest";
+import { DURATION_BUCKETS_SECONDS } from "../src/http/ops-metrics.js";
 import { helloAgent } from "./helpers/agent.js";
 import { startTestServer, type TestServer } from "./helpers/client.js";
 import { createTestDb, type TestDb } from "./helpers/db.js";
@@ -63,8 +64,19 @@ it("设了 METRICS_TOKEN：不带或带错回 401，对了回 Prometheus 文本�
     'baize_websocket_connections{kind="agent"}': 1,
     'baize_websocket_connections{kind="push"}': 1,
     'baize_websocket_connections{kind="live"}': 0,
+    ...emptyHistogram("baize_gateway_first_byte_seconds"),
+    ...emptyHistogram("baize_gateway_request_seconds"),
   });
 });
+
+/** 没转出过请求，直方图照样每档报 0，Prometheus 才不会把它当成这个序列消失了。 */
+function emptyHistogram(name: string): Record<string, number> {
+  return Object.fromEntries([
+    ...[...DURATION_BUCKETS_SECONDS, "+Inf"].map((upper) => [`${name}_bucket{le="${upper}"}`, 0]),
+    [`${name}_sum`, 0],
+    [`${name}_count`, 0],
+  ]);
+}
 
 it("派出一个 run 记成 running，run_done 结完账挪到 settled", async () => {
   const { server, database } = await serve(METRICS_TOKEN);
