@@ -13,11 +13,16 @@ interface Spawned {
 // 只换掉 spawn，看助理 Chrome 带着什么参数和环境起；收残留进程的 ps 照旧走真的 execFile。
 // 假进程的管道只回 Browser.getVersion，PID 取一个不存在的，收尾时 terminate 查不到它就直接返回。
 const spawned = vi.hoisted((): Spawned[] => []);
+const watchdogs = vi.hoisted((): (readonly string[])[] => []);
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   const { EventEmitter } = await import("node:events");
   const { PassThrough } = await import("node:stream");
   const spawn = (binary: string, args: readonly string[], options: { env: Spawned["env"] }) => {
+    if (binary === "/bin/sh") {
+      watchdogs.push(args);
+      return Object.assign(new EventEmitter(), { stdin: new PassThrough(), unref: () => {} });
+    }
     spawned.push({ binary, args, env: options.env });
     const toChrome = new PassThrough();
     const fromChrome = new PassThrough();
@@ -49,6 +54,7 @@ const dataDirs: string[] = [];
 afterEach(async () => {
   vi.unstubAllEnvs();
   spawned.length = 0;
+  watchdogs.length = 0;
   await Promise.all(chromes.splice(0).map((chrome) => chrome.stop()));
   await Promise.all(dataDirs.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
@@ -61,6 +67,10 @@ async function launchOn(platform: NodeJS.Platform): Promise<Spawned> {
   await chrome.connection();
   const [launched] = spawned;
   if (launched === undefined || spawned.length !== 1) throw new Error(`起了 ${spawned.length} 次 Chrome`);
+  expect(
+    watchdogs.map((args) => args.at(-1)),
+    "每起一个 Chrome 配一个看门狗，盯的是它的进程组",
+  ).toEqual(["2000000000"]);
   return launched;
 }
 

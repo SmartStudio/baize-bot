@@ -73,6 +73,16 @@ async function startHost(directory: string): Promise<Host> {
   return { child, ready, log: () => output };
 }
 
+/** 以这个 PID 为组号的进程组一个成员都不剩：主进程和渲染、网络这些子进程都退了。 */
+function groupGone(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 function exited(child: Host["child"]): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
   return new Promise((resolve) => child.once("exit", () => resolve()));
@@ -841,8 +851,8 @@ describe.runIf(realChrome)("助理 Chrome 进程", () => {
 
       first.child.kill("SIGKILL");
       await exited(first.child);
-      // 旧 Chrome 关闭时主线程轮询等网络服务子进程，最多约 10 秒才放弃；满载实测 0.04 到 10.8 秒，45 秒只为认出真卡死，还给后面再起一个 Chrome 留预算。
-      await poll(() => (isAlive(first.ready.pid) ? undefined : true), 45_000, "管道断开后旧 Chrome 自己退出");
+      // 看门狗 2 秒后整组 SIGTERM、再 5 秒整组 SIGKILL，最坏约 7.6 秒；15 秒是给满载机器留的余量。
+      await poll(() => (isAlive(first.ready.pid) ? undefined : true), 15_000, "管道断开后旧 Chrome 退出");
 
       const second = await startHost(directory);
 
@@ -856,5 +866,25 @@ describe.runIf(realChrome)("助理 Chrome 进程", () => {
       expect(await profileChromePids(profileDir), "新守护正常停机后不留 Chrome").toEqual([]);
     },
     90_000,
+  );
+
+  it.runIf(process.platform === "darwin" || debianChromium)(
+    "代理被 SIGKILL 时 Chrome 自己收不了尾，看门狗按时把整个进程组收掉",
+    async () => {
+      const host = await startHost(await dataDir());
+      const pid = host.ready.pid;
+      // 冻住主进程，它读不到管道 EOF，也就不会自己退；能收掉它的只有看门狗。
+      process.kill(pid, "SIGSTOP");
+      const started = performance.now();
+
+      host.child.kill("SIGKILL");
+      await exited(host.child);
+      await poll(() => (groupGone(pid) ? true : undefined), 15_000, "看门狗收掉冻住的 Chrome 整组");
+
+      const elapsed = performance.now() - started;
+      expect(elapsed, "先给 2 秒宽限，再 SIGTERM，冻住的进程收不到，5 秒后 SIGKILL").toBeGreaterThan(6_500);
+      expect(elapsed).toBeLessThan(15_000);
+    },
+    40_000,
   );
 });
