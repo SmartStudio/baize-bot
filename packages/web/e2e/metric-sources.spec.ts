@@ -237,6 +237,14 @@ test("390px 窄屏打开指标表单无横向溢出", async ({ page }) => {
 
 type PushProxy = { offline: boolean; sides: WebSocketRoute[] };
 
+const TASK_READS = "**/api/groups?for=task";
+const isTaskRead = (url: string) => {
+  const parsed = new URL(url);
+  return parsed.pathname === "/api/groups" && parsed.searchParams.get("for") === "task";
+};
+const settleRender = (page: Page) =>
+  page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
 const proxyPush = async (page: Page): Promise<PushProxy> => {
   const socket: PushProxy = { offline: false, sides: [] };
   await page.routeWebSocket("**/api/ws", (ws) => {
@@ -404,4 +412,230 @@ test("reported 指标名带首尾空白的 40 字不被截断，超过 40 字提
   await form.getByTestId("metric-source-save").click();
   await expect(form.getByTestId("metric-source-error")).toHaveText("指标名最多 40 个字");
   await expect(page.getByTestId("project-metric")).toHaveCount(1);
+});
+
+test("保存或补读在途时切页返回仍锁定指标修改，503 后保持失步锁定，重试成功恢复", async ({ page, request }) => {
+  const socket = await proxyPush(page);
+  await loginApi(request);
+  const initial = await orderTask(request);
+  const first = { kind: "reported" as const, platform: "xiaohongshu" as const, label: "已有指标" };
+  expect((await request.patch(`/api/tasks/${initial.id}`, { data: { metricSources: [first] } })).status()).toBe(200);
+
+  await login(page);
+  await openOrderProject(page);
+  await expect(page.getByTestId("project-metric")).toHaveCount(1);
+
+  let releasePatch = () => {};
+  const patchGate = new Promise<void>((resolve) => {
+    releasePatch = resolve;
+  });
+  let patchHeld = false;
+  await page.route("**/api/tasks/*", async (route) => {
+    patchHeld = true;
+    await patchGate;
+    await route.fulfill({ response: await route.fetch() });
+  });
+
+  await page.getByTestId("project-metric-add").click();
+  const form = page.getByTestId("project-metric-form");
+  await form.getByTestId("metric-source-kind").selectOption("reported");
+  await form.getByTestId("metric-source-label").fill("新指标");
+  await form.getByTestId("metric-source-save").click();
+  await expect.poll(() => patchHeld).toBe(true);
+
+  const syncing = page.getByTestId("project-metrics-syncing");
+  await expect(syncing).toBeVisible();
+  await expect(page.getByTestId("project-metric-edit").first()).toBeDisabled();
+  await expect(page.getByTestId("project-metric-remove").first()).toBeDisabled();
+
+  await page.getByTestId("today-nav").click();
+  await openOrderProject(page);
+  await expect(syncing).toBeVisible();
+  await expect(page.getByTestId("project-metric-add")).toBeDisabled();
+  await expect(page.getByTestId("project-metric-edit").first()).toBeDisabled();
+  await expect(page.getByTestId("project-metric-remove").first()).toBeDisabled();
+
+  expect((await request.patch(`/api/tasks/${initial.id}`, { data: { cadence: "每周二" } })).status()).toBe(200);
+  await expect(page.getByTestId("project-cadence")).toContainText("每周二");
+  await expect(syncing).toBeVisible();
+  await expect(page.getByTestId("project-metric-add")).toBeDisabled();
+  await expect(page.getByTestId("project-metric-edit").first()).toBeDisabled();
+  await expect(page.getByTestId("project-metric-remove").first()).toBeDisabled();
+
+  let releaseR1 = () => {};
+  const r1Gate = new Promise<void>((resolve) => {
+    releaseR1 = resolve;
+  });
+  let releaseR2 = () => {};
+  const r2Gate = new Promise<void>((resolve) => {
+    releaseR2 = resolve;
+  });
+  let reads = 0;
+  let r1Held = false;
+  let r2Held = false;
+  await page.route(TASK_READS, async (route) => {
+    reads += 1;
+    if (reads === 1) {
+      r1Held = true;
+      await r1Gate;
+      await route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "补读失败" }),
+      });
+      return;
+    }
+    if (reads === 2) {
+      const response = await route.fetch();
+      r2Held = true;
+      await r2Gate;
+      await route.fulfill({ response });
+      return;
+    }
+    await route.fallback();
+  });
+
+  socket.offline = true;
+  const patchDone = page.waitForResponse(
+    (res) => res.request().method() === "PATCH" && res.url().includes("/api/tasks/"),
+  );
+  releasePatch();
+  await patchDone;
+  await page.unroute("**/api/tasks/*");
+  await expect.poll(() => r1Held).toBe(true);
+
+  await page.getByTestId("today-nav").click();
+  await openOrderProject(page);
+  await expect(syncing).toBeVisible();
+  await expect(page.getByTestId("project-metric-add")).toBeDisabled();
+  await expect(page.getByTestId("project-metric-edit").first()).toBeDisabled();
+  await expect(page.getByTestId("project-metric-remove").first()).toBeDisabled();
+
+  releaseR1();
+  const notice = page.getByTestId("project-metrics-refresh-failed");
+  await expect(notice).toBeVisible();
+  await expect(syncing).toHaveCount(0);
+  await expect(page.getByTestId("project-metric-add")).toBeDisabled();
+  await expect(page.getByTestId("project-metric-edit").first()).toBeDisabled();
+  await expect(page.getByTestId("project-metric-remove").first()).toBeDisabled();
+
+  await notice.getByRole("button", { name: "重新读取" }).click();
+  await expect.poll(() => r2Held).toBe(true);
+  await page.getByTestId("today-nav").click();
+  await openOrderProject(page);
+  await expect(syncing).toBeVisible();
+  await expect(page.getByTestId("project-metric-add")).toBeDisabled();
+  await expect(page.getByTestId("project-metric-edit").first()).toBeDisabled();
+  await expect(page.getByTestId("project-metric-remove").first()).toBeDisabled();
+
+  const r2Done = page.waitForResponse((res) => isTaskRead(res.url()) && res.status() === 200);
+  releaseR2();
+  await r2Done;
+  await expect(syncing).toHaveCount(0);
+  await expect(notice).toHaveCount(0);
+  await expect(page.getByTestId("project-metric")).toHaveCount(2);
+  await expect(page.getByTestId("project-metric").nth(0)).toContainText("已有指标");
+  await expect(page.getByTestId("project-metric").nth(1)).toContainText("新指标");
+  await expect(page.getByTestId("project-metric-add")).toBeEnabled();
+  expect((await orderTask(request)).metricSources.map((s) => (s.kind === "reported" ? s.label : s.kind))).toEqual([
+    "已有指标",
+    "新指标",
+  ]);
+});
+
+test("写入前发出的旧补读在写入后返回，不会覆盖或解锁指标失步状态", async ({ page, request }) => {
+  const socket = await proxyPush(page);
+  await loginApi(request);
+  const initial = await orderTask(request);
+  const first = { kind: "reported" as const, platform: "xiaohongshu" as const, label: "已有指标" };
+  expect((await request.patch(`/api/tasks/${initial.id}`, { data: { metricSources: [first] } })).status()).toBe(200);
+
+  await login(page);
+  await openOrderProject(page);
+  await expect(page.getByTestId("project-metric")).toHaveCount(1);
+
+  let releasePatch = () => {};
+  const patchGate = new Promise<void>((resolve) => {
+    releasePatch = resolve;
+  });
+  let patchHeld = false;
+  await page.route("**/api/tasks/*", async (route) => {
+    patchHeld = true;
+    await patchGate;
+    await route.fulfill({ response: await route.fetch() });
+  });
+
+  await page.getByTestId("project-metric-add").click();
+  const form = page.getByTestId("project-metric-form");
+  await form.getByTestId("metric-source-kind").selectOption("reported");
+  await form.getByTestId("metric-source-label").fill("新指标");
+  await form.getByTestId("metric-source-save").click();
+  await expect.poll(() => patchHeld).toBe(true);
+
+  expect((await request.patch(`/api/tasks/${initial.id}`, { data: { cadence: "每周三" } })).status()).toBe(200);
+  await expect(page.getByTestId("project-cadence")).toContainText("每周三");
+
+  let releaseR0 = () => {};
+  const r0Gate = new Promise<void>((resolve) => {
+    releaseR0 = resolve;
+  });
+  let reads = 0;
+  let r0Held = false;
+  await page.route(TASK_READS, async (route) => {
+    reads += 1;
+    if (reads === 1) {
+      const response = await route.fetch();
+      r0Held = true;
+      await r0Gate;
+      await route.fulfill({ response });
+      return;
+    }
+    if (reads === 2) {
+      await route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "补读失败" }),
+      });
+      return;
+    }
+    await route.fallback();
+  });
+
+  socket.offline = true;
+  const sideCount = socket.sides.length;
+  await socket.sides.at(-1)?.close();
+  await expect.poll(() => socket.sides.length).toBe(sideCount + 1);
+  await expect.poll(() => r0Held).toBe(true);
+
+  const patchDone = page.waitForResponse(
+    (res) => res.request().method() === "PATCH" && res.url().includes("/api/tasks/"),
+  );
+  releasePatch();
+  await patchDone;
+  await page.unroute("**/api/tasks/*");
+
+  const notice = page.getByTestId("project-metrics-refresh-failed");
+  await expect(notice).toBeVisible();
+  await expect(page.getByTestId("project-metric-add")).toBeDisabled();
+  await expect(page.getByTestId("project-metric-edit").first()).toBeDisabled();
+  await expect(page.getByTestId("project-metric-remove").first()).toBeDisabled();
+
+  const r0Done = page.waitForResponse((res) => isTaskRead(res.url()) && res.status() === 200);
+  releaseR0();
+  await r0Done;
+  await settleRender(page);
+
+  await expect(notice).toBeVisible();
+  await expect(page.getByTestId("project-metric-add")).toBeDisabled();
+  await expect(page.getByTestId("project-metric-edit").first()).toBeDisabled();
+  await expect(page.getByTestId("project-metric-remove").first()).toBeDisabled();
+  await expect(page.getByTestId("project-metric")).toHaveCount(1);
+
+  await page.unroute(TASK_READS);
+  await notice.getByRole("button", { name: "重新读取" }).click();
+  await expect(notice).toHaveCount(0);
+  await expect(page.getByTestId("project-metric")).toHaveCount(2);
+  await expect(page.getByTestId("project-metric").nth(0)).toContainText("已有指标");
+  await expect(page.getByTestId("project-metric").nth(1)).toContainText("新指标");
+  await expect(page.getByTestId("project-metric-add")).toBeEnabled();
 });

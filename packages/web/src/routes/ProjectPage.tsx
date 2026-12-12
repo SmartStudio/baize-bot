@@ -45,7 +45,7 @@ import {
   weekDeltaText,
   type Project,
 } from "../state/project.js";
-import type { MetricsUnsyncedReason } from "../state/types.js";
+import type { MetricSyncState } from "../state/types.js";
 import { TodayPending, type Cards, type PendingProps } from "./TodayPage.js";
 
 type Team = Extract<Conversation, { kind: "team" }>;
@@ -147,7 +147,7 @@ type Props = {
   conversation: Team;
   bots: Record<BotId, Bot>;
   accounts: readonly Account[];
-  metricsUnsynced: MetricsUnsyncedReason | null;
+  metricsSync: MetricSyncState | null;
   messages: readonly Message[];
   lookup: BotLookup;
   cards: Cards;
@@ -166,7 +166,7 @@ export const ProjectPage = ({
   conversation,
   bots,
   accounts,
-  metricsUnsynced,
+  metricsSync,
   messages,
   lookup,
   cards,
@@ -290,7 +290,7 @@ export const ProjectPage = ({
               key={task.id}
               task={task}
               accounts={accounts}
-              unsynced={metricsUnsynced}
+              sync={metricsSync}
               now={now}
               onSave={(patch) => onUpdateMetrics(task, patch)}
               onReload={() => onReloadTask(task.id)}

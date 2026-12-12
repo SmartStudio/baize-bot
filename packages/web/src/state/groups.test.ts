@@ -896,17 +896,17 @@ describe("往上翻群历史", () => {
   });
 });
 
-describe("指标同步失败标记 metricsUnsynced", () => {
+describe("指标同步状态 metricsSync", () => {
   const TASK_ID = TaskId.parse("tsk_sync_1");
   const OTHER_TASK_ID = TaskId.parse("tsk_sync_2");
-  const taskOf = (id: TaskId) =>
+  const taskOf = (id: TaskId, cadence = "") =>
     TopicTask.parse({
       id,
       groupId: GROUP_ID,
       number: "T-0001",
       title: "同步测试",
       summary: "",
-      cadence: "",
+      cadence,
       dueAt: null,
       checklist: [],
       currentBotId: null,
@@ -918,30 +918,115 @@ describe("指标同步失败标记 metricsUnsynced", () => {
       metrics: [],
     });
 
-  it("记录失步并在收到同卡 task_updated 或 task_metrics_synced 时清除，其他卡不影响", () => {
-    const base = { ...initial, metricsUnsynced: {} };
-    const marked = reduceGroups(base, {
+  it("在途 patching 期间的无关 task_updated 不解锁，进入 confirming 后收到推送或补读才解锁", () => {
+    const next = createClock();
+    const epoch1 = next();
+    const base = {
+      ...initial,
+      metricsSync: {},
+      conversations: [
+        {
+          kind: "team" as const,
+          groupId: GROUP_ID,
+          botIds: [BotId.parse("bot_sales")],
+          chiefBotId: null,
+          task: taskOf(TASK_ID),
+          lastMessage: null,
+          pendingApprovals: 0,
+          pendingHandoffs: 0,
+          poker: false,
+        },
+      ],
+    };
+
+    const patching = reduceGroups(base, { type: "task_metrics_sync_start", taskId: TASK_ID, epoch: epoch1 });
+    expect(patching.metricsSync[TASK_ID]).toEqual({ status: "syncing", epoch: epoch1, phase: "patching" });
+
+    const updatedDuringPatch = reduceGroups(patching, {
+      type: "task_updated",
+      task: taskOf(TASK_ID, "每周二"),
+    });
+    expect(updatedDuringPatch.metricsSync[TASK_ID]).toEqual({ status: "syncing", epoch: epoch1, phase: "patching" });
+    const team = updatedDuringPatch.conversations[0];
+    expect(team?.kind === "team" ? team.task.cadence : "").toBe("每周二");
+
+    const confirming = reduceGroups(updatedDuringPatch, {
+      type: "task_metrics_sync_confirming",
+      taskId: TASK_ID,
+      epoch: epoch1,
+    });
+    expect(confirming.metricsSync[TASK_ID]).toEqual({ status: "syncing", epoch: epoch1, phase: "confirming" });
+
+    const otherUpdated = reduceGroups(confirming, {
+      type: "task_updated",
+      task: taskOf(OTHER_TASK_ID, "每周三"),
+    });
+    expect(otherUpdated.metricsSync[TASK_ID]).toEqual({ status: "syncing", epoch: epoch1, phase: "confirming" });
+
+    const reconciled = reduceGroups(otherUpdated, { type: "task_updated", task: taskOf(TASK_ID, "每周四") });
+    expect(reconciled.metricsSync[TASK_ID]).toBeUndefined();
+  });
+
+  it("过期 epoch 不能清掉或改写更新一轮的同步锁，重试失败恢复原失步原因，无关请求不误动干净或同步中的任务", () => {
+    const next = createClock();
+    const epoch1 = next();
+    const epoch2 = next();
+    const base = { ...initial, metricsSync: {} };
+
+    const cleanRetry = reduceGroups(base, { type: "task_metrics_retry_start", taskId: TASK_ID, epoch: epoch1 });
+    expect(cleanRetry.metricsSync[TASK_ID]).toBeUndefined();
+
+    const cleanUnsynced = reduceGroups(base, {
       type: "task_metrics_unsynced",
       taskId: TASK_ID,
+      epoch: epoch1,
       reason: "saved",
     });
-    expect(marked.metricsUnsynced[TASK_ID]).toBe("saved");
+    expect(cleanUnsynced.metricsSync[TASK_ID]).toBeUndefined();
 
-    const otherUpdated = reduceGroups(marked, { type: "task_updated", task: taskOf(OTHER_TASK_ID) });
-    expect(otherUpdated.metricsUnsynced[TASK_ID]).toBe("saved");
+    const first = reduceGroups(base, { type: "task_metrics_sync_start", taskId: TASK_ID, epoch: epoch1 });
+    const second = reduceGroups(first, { type: "task_metrics_sync_start", taskId: TASK_ID, epoch: epoch2 });
+    const staleStart = reduceGroups(second, { type: "task_metrics_sync_start", taskId: TASK_ID, epoch: epoch1 });
+    expect(staleStart.metricsSync[TASK_ID]).toEqual({ status: "syncing", epoch: epoch2, phase: "patching" });
+    const retryWhileSyncing = reduceGroups(staleStart, {
+      type: "task_metrics_retry_start",
+      taskId: TASK_ID,
+      epoch: next(),
+    });
+    expect(retryWhileSyncing.metricsSync[TASK_ID]).toEqual({ status: "syncing", epoch: epoch2, phase: "patching" });
 
-    const sameUpdated = reduceGroups(otherUpdated, { type: "task_updated", task: taskOf(TASK_ID) });
-    expect(sameUpdated.metricsUnsynced[TASK_ID]).toBeUndefined();
+    const staleSynced = reduceGroups(second, { type: "task_metrics_synced", taskId: TASK_ID, epoch: epoch1 });
+    expect(staleSynced.metricsSync[TASK_ID]).toEqual({ status: "syncing", epoch: epoch2, phase: "patching" });
 
-    const uncertain = reduceGroups(base, {
+    const staleUnsynced = reduceGroups(staleSynced, {
       type: "task_metrics_unsynced",
       taskId: TASK_ID,
-      reason: "uncertain",
+      epoch: epoch1,
+      reason: "saved",
     });
-    const cleared = reduceGroups(uncertain, {
-      type: "task_metrics_synced",
+    expect(staleUnsynced.metricsSync[TASK_ID]).toEqual({ status: "syncing", epoch: epoch2, phase: "patching" });
+
+    const unsynced = reduceGroups(staleUnsynced, {
+      type: "task_metrics_unsynced",
       taskId: TASK_ID,
+      epoch: epoch2,
+      reason: "saved",
     });
-    expect(cleared.metricsUnsynced[TASK_ID]).toBeUndefined();
+    expect(unsynced.metricsSync[TASK_ID]).toEqual({ status: "unsynced", epoch: epoch2, reason: "saved" });
+
+    const epoch3 = next();
+    const retrying = reduceGroups(unsynced, { type: "task_metrics_retry_start", taskId: TASK_ID, epoch: epoch3 });
+    expect(retrying.metricsSync[TASK_ID]).toEqual({
+      status: "syncing",
+      epoch: epoch3,
+      phase: "confirming",
+      retryReason: "saved",
+    });
+
+    const retryFailed = reduceGroups(retrying, { type: "task_metrics_retry_failed", taskId: TASK_ID, epoch: epoch3 });
+    expect(retryFailed.metricsSync[TASK_ID]).toEqual({ status: "unsynced", epoch: epoch3, reason: "saved" });
+
+    const cleared = reduceGroups(retryFailed, { type: "task_metrics_synced", taskId: TASK_ID, epoch: epoch3 });
+    expect(cleared.metricsSync[TASK_ID]).toBeUndefined();
   });
 });

@@ -203,6 +203,13 @@
   font: var(--type-caption);
 }
 
+.project-metric-syncing {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--fg-3);
+  font: var(--type-caption);
+}
+
 .project-actions {
   display: flex;
   flex-wrap: wrap;

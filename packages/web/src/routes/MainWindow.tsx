@@ -548,7 +548,7 @@ export const MainWindow = () => {
             conversation={projectOpen}
             bots={bots}
             accounts={Object.values(ready.content.accounts)}
-            metricsUnsynced={ready.metricsUnsynced[projectOpen.task.id] ?? null}
+            metricsSync={ready.metricsSync[projectOpen.task.id] ?? null}
             messages={ready.messages.rows[projectOpen.groupId] ?? NO_MESSAGES}
             lookup={lookup}
             cards={{ content: ready.content, actions: contentActions, lookup }}

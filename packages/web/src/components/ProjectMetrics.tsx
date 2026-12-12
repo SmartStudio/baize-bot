@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { Plus } from "lucide-react";
 import {
   AccountId,
@@ -12,7 +12,7 @@ import {
 } from "@baize/shared";
 import { RequestFailed } from "../api/client.js";
 import { TaskRefreshFailed } from "../state/app.js";
-import type { MetricsUnsyncedReason } from "../state/types.js";
+import type { MetricSyncState } from "../state/types.js";
 import { UNREAD_TEXT, metricNameOf, numberText, weekDeltaOf, weekDeltaText } from "../state/project.js";
 import { PLATFORM } from "./messages/content.js";
 import { dueTextOf } from "./TaskCard.js";
@@ -39,7 +39,7 @@ type FormMode =
 type Props = {
   task: TopicTask;
   accounts: readonly Account[];
-  unsynced: MetricsUnsyncedReason | null;
+  sync: MetricSyncState | null;
   now: Date;
   onSave: (patch: MetricSourcesPatch) => Promise<void>;
   onReload: () => Promise<void>;
@@ -50,7 +50,7 @@ type Props = {
 export const ProjectMetrics = ({
   task,
   accounts,
-  unsynced,
+  sync,
   now,
   onSave,
   onReload,
@@ -58,12 +58,13 @@ export const ProjectMetrics = ({
   onOpenAccounts,
 }: Props) => {
   const [mode, setMode] = useState<FormMode>({ kind: "closed" });
-  const [saving, setSaving] = useState(false);
-  const [reading, setReading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const busyRef = useRef(false);
 
-  const locked = saving || unsynced !== null;
-  if (!saving && unsynced !== null && mode.kind !== "closed") {
+  const syncing = sync?.status === "syncing";
+  const unsynced = sync?.status === "unsynced" ? sync.reason : null;
+  const locked = sync !== null;
+  if (unsynced !== null && mode.kind !== "closed") {
     setMode({ kind: "closed" });
     setError(null);
   }
@@ -79,7 +80,7 @@ export const ProjectMetrics = ({
   }
   const editingTarget = mode.kind === "edit" ? task.metricSources[mode.index] : undefined;
   if (
-    !saving &&
+    !locked &&
     mode.kind === "edit" &&
     (editingTarget === undefined || metricKeyOf(editingTarget) !== mode.targetKey)
   ) {
@@ -107,8 +108,8 @@ export const ProjectMetrics = ({
   };
 
   const runSave = async (patch: MetricSourcesPatch) => {
-    if (locked) return;
-    setSaving(true);
+    if (locked || busyRef.current) return;
+    busyRef.current = true;
     setError(null);
     try {
       await onSave(patch);
@@ -120,19 +121,19 @@ export const ProjectMetrics = ({
       }
       setError(cause.reason ?? "没存上，再试一次");
     } finally {
-      setSaving(false);
+      busyRef.current = false;
     }
   };
 
   const reread = async () => {
-    if (reading) return;
-    setReading(true);
+    if (syncing || busyRef.current) return;
+    busyRef.current = true;
     try {
       await onReload();
     } catch {
       // 没读回最新快照时保持失步锁定，由横幅留给用户再试。
     } finally {
-      setReading(false);
+      busyRef.current = false;
     }
   };
 
@@ -267,7 +268,7 @@ export const ProjectMetrics = ({
               <span>指标类型</span>
               <select
                 data-testid="metric-source-kind"
-                disabled={saving}
+                disabled={locked}
                 value={formDraft.kind}
                 onChange={(event) => {
                   const next = METRIC_SOURCE_KINDS.find((kind) => kind === event.target.value);
@@ -300,7 +301,7 @@ export const ProjectMetrics = ({
                     <span>GitHub 账号</span>
                     <select
                       data-testid="metric-source-account"
-                      disabled={saving}
+                      disabled={locked}
                       value={formDraft.accountId ?? ""}
                       onChange={(event) =>
                         updateDraft({ ...formDraft, accountId: AccountId.parse(event.target.value) })
@@ -318,7 +319,7 @@ export const ProjectMetrics = ({
                   <span>仓库</span>
                   <input
                     data-testid="metric-source-repo"
-                    disabled={saving}
+                    disabled={locked}
                     placeholder="owner/repo"
                     value={formDraft.repo}
                     onChange={(event) => updateDraft({ ...formDraft, repo: event.target.value })}
@@ -344,7 +345,7 @@ export const ProjectMetrics = ({
                   <span>X 账号</span>
                   <select
                     data-testid="metric-source-account"
-                    disabled={saving}
+                    disabled={locked}
                     value={formDraft.accountId ?? ""}
                     onChange={(event) => updateDraft({ ...formDraft, accountId: AccountId.parse(event.target.value) })}
                   >
@@ -362,7 +363,7 @@ export const ProjectMetrics = ({
                   <span>平台</span>
                   <select
                     data-testid="metric-source-platform"
-                    disabled={saving}
+                    disabled={locked}
                     value={formDraft.platform}
                     onChange={(event) => updateDraft({ ...formDraft, platform: Platform.parse(event.target.value) })}
                   >
@@ -377,7 +378,7 @@ export const ProjectMetrics = ({
                   <span>指标名</span>
                   <input
                     data-testid="metric-source-label"
-                    disabled={saving}
+                    disabled={locked}
                     placeholder="如：粉丝数、互动率"
                     value={formDraft.label}
                     onChange={(event) => updateDraft({ ...formDraft, label: event.target.value })}
@@ -399,7 +400,7 @@ export const ProjectMetrics = ({
                 type="button"
                 className="ghost-button"
                 data-testid="metric-source-cancel"
-                disabled={saving}
+                disabled={locked}
                 onClick={closeForm}
               >
                 取消
@@ -412,12 +413,17 @@ export const ProjectMetrics = ({
             )}
           </form>
         )}
+        {syncing ? (
+          <p className="project-metric-syncing" role="status" data-testid="project-metrics-syncing">
+            正在同步指标…
+          </p>
+        ) : null}
         {unsynced === null ? null : (
           <p className="project-metric-error" role="alert" data-testid="project-metrics-refresh-failed">
             {unsynced === "saved"
               ? "指标已存上，刷新没成功，重新读取后再修改。"
               : "没确认是否存上，请先重新读取最新指标。"}{" "}
-            <button type="button" className="ghost-button" disabled={reading} onClick={() => void reread()}>
+            <button type="button" className="ghost-button" onClick={() => void reread()}>
               重新读取
             </button>
           </p>
