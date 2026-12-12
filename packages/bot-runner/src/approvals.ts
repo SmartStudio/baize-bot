@@ -16,7 +16,11 @@ export interface ApprovalRequest {
 }
 
 export interface ApprovalGate {
-  ask(request: ApprovalRequest, signal: AbortSignal | undefined): Promise<LocalApprovalOutcome>;
+  ask(
+    request: ApprovalRequest,
+    signal: AbortSignal | undefined,
+    options?: { readonly ephemeral?: boolean },
+  ): Promise<LocalApprovalOutcome>;
   settle(runId: RunId, callId: string, outcome: ApprovalOutcome): boolean;
   expire(runId: RunId): readonly string[];
   block(runId: RunId, callId: string): void;
@@ -29,6 +33,7 @@ interface WaitingApproval {
   readonly runId: RunId;
   readonly callId: string;
   readonly botId: BotId;
+  readonly ephemeral: boolean;
   readonly settle: (outcome: LocalApprovalOutcome) => void;
   readonly signal: AbortSignal | undefined;
   readonly onAbort: () => void;
@@ -51,7 +56,7 @@ export function createApprovalGate(send: (message: AgentToControl) => void): App
   };
 
   return {
-    ask: (request, signal) => {
+    ask: (request, signal, options) => {
       if (signal?.aborted === true) {
         blockedCallIds.add(approvalKey(request.runId, request.callId));
         return Promise.resolve("rejected");
@@ -64,6 +69,7 @@ export function createApprovalGate(send: (message: AgentToControl) => void): App
           runId: request.runId,
           callId: request.callId,
           botId: request.botId,
+          ephemeral: options?.ephemeral === true,
           settle: resolve,
           signal,
           onAbort,
@@ -87,9 +93,10 @@ export function createApprovalGate(send: (message: AgentToControl) => void): App
       return settleCall(runId, callId, outcome);
     },
     expire: (runId) => {
-      const callIds = [...waiting.values()].filter((entry) => entry.runId === runId).map((entry) => entry.callId);
-      for (const callId of callIds) settleCall(runId, callId, "expired");
-      return callIds;
+      const entries = [...waiting.values()].filter((entry) => entry.runId === runId);
+      for (const entry of entries) settleCall(runId, entry.callId, "expired");
+      // 临时帮手有自己的独立 Pi 会话，主会话永远收不到它的 tool_execution_end，不加入等待列表以免卡住主会话 abort。
+      return entries.filter((entry) => !entry.ephemeral).map((entry) => entry.callId);
     },
     block: (runId, callId) => {
       blockedCallIds.add(approvalKey(runId, callId));

@@ -10,7 +10,7 @@ import {
   type UserId,
   type Viewer,
 } from "@baize/shared";
-import { and, asc, desc, eq, inArray, isNull, lt, max, ne, notExists, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lt, max, ne, notExists, sql, type SQL } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { bots, groupMembers, groups, messages, runs } from "../db/schema.js";
 import { newId } from "../ids.js";
@@ -100,11 +100,9 @@ export async function appendMessage(
   groupId: string,
   body: MessageBody,
   visibleTo: Message["visibleTo"] = null,
+  createdAt: Date | SQL = new Date(),
 ): Promise<Message> {
-  const [row] = await db
-    .insert(messages)
-    .values({ id: newId(), groupId, body, createdAt: new Date(), visibleTo })
-    .returning();
+  const [row] = await db.insert(messages).values({ id: newId(), groupId, body, createdAt, visibleTo }).returning();
   if (row === undefined) throw new Error("写消息没有返回行");
   return toMessage(row);
 }

@@ -44,6 +44,7 @@ import {
   SendMessageResponse,
   Settings,
   SkillListResponse,
+  StopGroupResponse,
   ProjectResponse,
   TodayResponse,
   UpdateBotResponse,
@@ -200,6 +201,8 @@ export const createApi = (signal?: AbortSignal) => {
     archiveGroup: async (groupId: GroupId): Promise<void> => {
       await send("POST", `/groups/${encodeURIComponent(groupId)}/archive`);
     },
+    stopGroup: async (groupId: GroupId): Promise<z.output<typeof StopGroupResponse>> =>
+      json(StopGroupResponse, await send("POST", `/groups/${encodeURIComponent(groupId)}/stop`)),
     messages: async (groupId: GroupId, before?: MessageId) =>
       json(
         MessageListResponse,

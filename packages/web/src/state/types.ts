@@ -174,6 +174,8 @@ export type AppState =
       offerOutcomes: Record<MessageId, TeamOfferOutcome>;
       // 建队卡点下去还没回包的。卡折叠重开、换页都是新实例，读这里才知道该锁着。
       offersInFlight: Record<MessageId, true>;
+      // 一键停止在途的群，切页或重画期间锁住停止按钮，不重复提交。
+      stoppingGroups: Record<GroupId, true>;
       messages: Shelf<GroupId, Message>;
       approvals: Record<ApprovalId, Approval>;
       handoffs: Record<HandoffId, Handoff>;
@@ -238,6 +240,8 @@ export type Action =
   | { type: "group_created"; group: Group; task: TopicTask; seq: Seq }
   | { type: "group_updated"; group: Group; seq: Seq }
   | { type: "group_archived"; groupId: GroupId; seq: Seq }
+  | { type: "group_stop_started"; groupId: GroupId }
+  | { type: "group_stop_finished"; groupId: GroupId }
   | { type: "group_turn"; turn: GroupTurn }
   | { type: "turns_cleared" }
   | { type: "task_updated"; task: TopicTask }

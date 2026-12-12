@@ -30,6 +30,7 @@ import { markComputerOnline } from "../repo/computers.js";
 import { findAssistant } from "../repo/bots.js";
 import { acceptHandoff, createHandoff } from "../repo/handoffs.js";
 import { findChiefBotId, findGroup, setChiefBotId } from "../repo/groups.js";
+import { isRunStopped } from "../repo/stop-group.js";
 import {
   appendBotText,
   finalizeBotText,
@@ -348,8 +349,12 @@ function clearTextPrefixes(runId: RunId): void {
   costBookings.delete(runId);
 }
 
+export function clearStoppedRuns(runIds: readonly RunId[]): void {
+  for (const runId of runIds) clearTextPrefixes(runId);
+}
+
 /** 收成定稿的 Bot 文字沿用流式那条推送：空 delta 带 done 和收尾那次写下的 revision，客户端照常把它收尾。 */
-function pushSettled(push: PushHub, ownerId: UserId, settled: readonly Message[]): void {
+export function pushSettled(push: PushHub, ownerId: UserId, settled: readonly Message[]): void {
   for (const message of settled) {
     push.push(ownerId, {
       type: "message_delta",
@@ -505,18 +510,27 @@ async function onBotTextDone(
   const groupId = await resolveRun(deps, conn, event);
   if (groupId === null || deps.groupTurns.isBlocked(event.runId)) return;
   const passed = event.text.startsWith("(pass)") || event.text.startsWith("（pass）");
-  textPrefixes.set(event.messageId, { kind: passed ? "pass" : "visible", runId: event.runId });
-  if (passed) return;
-  const final = await finalizeBotText(
-    deps.db,
-    {
-      messageId: event.messageId,
-      groupId,
-      botId: event.botId,
-      visibleTo: await botTextVisibility(deps.db, event.runId),
-    },
-    event.text,
-  );
+  if (passed) {
+    if (await isRunStopped(deps.db, event.runId, groupId)) return;
+    textPrefixes.set(event.messageId, { kind: "pass", runId: event.runId });
+    return;
+  }
+  const visibleTo = await botTextVisibility(deps.db, event.runId);
+  const final = await deps.db.transaction(async (tx) => {
+    if (await isRunStopped(tx, event.runId, groupId)) return null;
+    return finalizeBotText(
+      tx,
+      {
+        messageId: event.messageId,
+        groupId,
+        botId: event.botId,
+        visibleTo,
+      },
+      event.text,
+    );
+  });
+  if (final === null) return;
+  textPrefixes.set(event.messageId, { kind: "visible", runId: event.runId });
   if (final.kind === "taken") return;
   if (final.created !== null) deps.push.push(conn.ownerId, { type: "message", message: final.created });
   if (final.replace) deps.push.push(conn.ownerId, { type: "message", message: final.message });
@@ -548,7 +562,10 @@ async function onToolCall(deps: AgentEventDeps, conn: AgentConnection, event: To
   } as const;
 
   const key = `${event.runId}:${event.callId}`;
-  const message = await upsertToolCall(deps.db, groupId, event.runId, event.callId, body);
+  const message = await deps.db.transaction(async (tx) => {
+    if (await isRunStopped(tx, event.runId, groupId)) return null;
+    return upsertToolCall(tx, groupId, event.runId, event.callId, body);
+  });
   if (message === null) return;
 
   // 同一个 id 推第二次，客户端按 id 覆盖那张卡。

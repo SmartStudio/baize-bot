@@ -1,3 +1,4 @@
+import type { GroupId, StopGroupResponse } from "@baize/shared";
 import { createApi, type Api } from "../api/client.js";
 import type { Seq } from "./stamped.js";
 import type { LoadKey, SessionId } from "./types.js";
@@ -5,7 +6,13 @@ import type { LoadKey, SessionId } from "./types.js";
 // 同一个桶在途的那一趟：seq 是它发出时取的号；again 表示它发出之后又有人要一份比它新的，回来后补拉一次。
 export type Flight = { seq: Seq; again: boolean };
 
-export type Session = { id: SessionId; api: Api; signal: AbortSignal; flights: Map<LoadKey, Flight> };
+export type Session = {
+  id: SessionId;
+  api: Api;
+  signal: AbortSignal;
+  flights: Map<LoadKey, Flight>;
+  stops: Map<GroupId, Promise<StopGroupResponse>>;
+};
 
 // 一次登录、注册或打开页面时的自动登录。认证和入口数据都挂在它的 signal 上，新的尝试一开始旧的就取消。
 export type Attempt = { id: number; api: Api; signal: AbortSignal };
@@ -35,7 +42,14 @@ export const createSessions = () => {
       const controller = pending;
       pending = null;
       end();
-      live = { id: ++last as SessionId, api: attempt.api, signal: attempt.signal, controller, flights: new Map() };
+      live = {
+        id: ++last as SessionId,
+        api: attempt.api,
+        signal: attempt.signal,
+        controller,
+        flights: new Map(),
+        stops: new Map(),
+      };
       return live.id;
     },
     current: (): Session | null => live,

@@ -228,10 +228,20 @@ export async function dispatchUserMessage(
       members,
       speakers: targets.map((botId) => ({ botId, trigger, reason })),
       botMessages: 0,
-      send: async (speaker, includeRecent) => {
+      send: async (speaker, includeRecent, isActive) => {
         const pick = early?.botId === speaker.botId ? early : null;
         early = null;
-        const outcome = await sendSpeaker(deps, ownerId, groupId, speaker, includeRecent, options, pick, voidTargets);
+        const outcome = await sendSpeaker(
+          deps,
+          ownerId,
+          groupId,
+          speaker,
+          includeRecent,
+          options,
+          pick,
+          voidTargets,
+          isActive,
+        );
         voidTargets = [];
         if (outcome.unplacedReason !== undefined) placementFailure.reason = outcome.unplacedReason;
         return outcome;
@@ -320,7 +330,8 @@ async function startContinuation(
     members,
     speakers: [speaker],
     botMessages: limitReached(said) ? 0 : said,
-    send: (next, includeRecent) => sendSpeaker(deps, ownerId, groupId, next, includeRecent, {}, null, []),
+    send: (next, includeRecent, isActive) =>
+      sendSpeaker(deps, ownerId, groupId, next, includeRecent, {}, null, [], isActive),
   });
 }
 
@@ -360,7 +371,8 @@ async function startQueuedHandoffs(
     members,
     speakers: [],
     botMessages,
-    send: (next, includeRecent) => sendSpeaker(deps, ownerId, groupId, next, includeRecent, {}, null, []),
+    send: (next, includeRecent, isActive) =>
+      sendSpeaker(deps, ownerId, groupId, next, includeRecent, {}, null, [], isActive),
   });
 }
 
@@ -431,15 +443,18 @@ async function sendSpeaker(
   options: DispatchOptions,
   early: EarlyPick | null,
   voidTargets: readonly BotId[],
+  shouldPlace?: () => boolean,
 ): Promise<SendOutcome & { readonly unplacedReason?: SelectionFailure }> {
   const continuation = speaker.continuation;
   // 接续不管排在谁的回合里，都按自己父链的例行配置发；回合的 options 属于回合的发起者。
   const own = continuation === undefined ? options : continuationOptions(continuation.routine);
-  const place = () => placeSpeaker(deps, ownerId, groupId, speaker, includeRecent, own, early, voidTargets);
+  const place = () =>
+    placeSpeaker(deps, ownerId, groupId, speaker, includeRecent, own, early, voidTargets, shouldPlace);
   const placedRun =
     continuation === undefined
       ? await place()
       : await breakChainOnError(deps, ownerId, groupId, continuation.fromRunId, place);
+  if (placedRun.kind === "cancelled") return { kind: "stopped" };
   await publishAutomaticApprovals(deps, placedRun.voided);
   // 跳过的接续要么已经由别处起过（认领不到，收尾是空操作），要么这一位已经不在群里。
   if (placedRun.kind === "skipped" && continuation !== undefined)
@@ -476,7 +491,9 @@ async function placeSpeaker(
   options: DispatchOptions,
   early: EarlyPick | null,
   voidTargets: readonly BotId[],
+  shouldPlace?: () => boolean,
 ) {
+  if (shouldPlace !== undefined && !shouldPlace()) return { kind: "cancelled", voided: [] } as const;
   // 每派一位都重读成员表：同一回合里排在后面的人等到派活时，前面可能有人已经被删了。
   const members = await listGroupBots(deps.db, groupId);
   // 接续不带群历史、任务卡和名单：上一轮的对话都在运行器的会话里，整段提示就是 continuation.text。
@@ -549,6 +566,7 @@ async function placeSpeaker(
         routineRunId: options.routineRunId,
         ...(continuation === undefined ? {} : { continuesRunId: continuation.fromRunId }),
         ...(speaker.handoff === undefined ? {} : { handoffId: speaker.handoff.id }),
+        ...(shouldPlace === undefined ? {} : { shouldPlace }),
         prompt: async (runId, _messageId, placed) => {
           await voidApprovals();
           // 窗口保留派活前读到的消息，只刷新本次作废后的卡片结论。接续没读窗口，也不记名单，免得把旧 run 没定稿的行划掉。
@@ -594,6 +612,7 @@ async function placeSpeaker(
           ? { kind: "selected", computer: early.computer }
           : computerFor(tx, deps.agents, ownerId, preference),
     );
+    if (result.kind === "cancelled") return { kind: "cancelled", voided: [] } as const;
     if (result.kind !== "queued") await voidApprovals();
     // Bot 在派活途中被删了只跳过它；单聊群已级联删掉时另报群没了。接续或交接已经由别处起过了也只跳过。
     if (result.kind === "not_member" || result.kind === "taken") return { kind: "skipped", voided } as const;

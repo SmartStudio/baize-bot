@@ -199,6 +199,17 @@ export type ReportMetricRequest = z.infer<typeof ReportMetricRequest>;
 // 之后这个群的所有接口都是 404。在途的活停下、挂着的审批失效、例行停下、打着的那手作废。已经解散的再点一次照样 204。
 // 单聊（含主助理的）409，要删就删 Bot。别人的、不存在的 404。成功推 group_archived。
 // POST /api/groups/:id/seen  用户打开了这个群或它的项目页，群里已结束未看的例行运行全记成看过（D3）。回 204。别人的群 404。
+// POST /api/groups/:id/stop  一键停止当前回合，并级联停掉在途 run、排队交接、换电脑接续与挂着的审批。
+// 无请求体，单聊和多 Bot 群都可以停；牌桌群 409；别人的、不存在的、已解散或成员删空的群 404。
+// 没有进行中的活时幂等返回 200（stopped: false, cancelledRuns: 0, expiredApprovals: 0）。
+export const StopGroupResponse = z
+  .object({
+    stopped: z.boolean(),
+    cancelledRuns: z.number().int().nonnegative(),
+    expiredApprovals: z.number().int().nonnegative(),
+  })
+  .strict();
+export type StopGroupResponse = z.infer<typeof StopGroupResponse>;
 
 // GET /api/groups/:id/messages?before=<messageId>&limit=50  按时间正序返回。
 // approval 和 handoff 类消息的正文只有一个 id，状态在 Approval 或 Handoff 上，所以这一页引用到的都跟着一起回，

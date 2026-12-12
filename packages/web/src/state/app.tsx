@@ -44,6 +44,7 @@ import {
   type Routine,
   type RoutineId,
   type Settings,
+  type StopGroupResponse,
   type ToolConnectionId,
   type BrandBook,
   type UpdateBrandRequest,
@@ -188,6 +189,8 @@ export type AppActions = {
   leavePokerTable: (groupId: GroupId) => Promise<GroupId | undefined>;
   // 解散群：成了就把它从侧栏移掉，开着它的页面随之回首页。推送晚到也只是再移一次。
   archiveGroup: (groupId: GroupId) => Promise<void>;
+  // 一键停止当前回合，同群在途时复用同一趟请求不重复发送。
+  stopGroup: (groupId: GroupId) => Promise<StopGroupResponse | undefined>;
 };
 
 const AppContext = createContext<{ state: AppState; actions: AppActions } | null>(null);
@@ -957,6 +960,17 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         await api.archiveGroup(groupId);
         put({ type: "group_archived", groupId, seq });
         put({ type: "today_version_bumped" });
+      }),
+      stopGroup: signedIn(async ({ api, put, session }, groupId: GroupId) => {
+        const inFlight = session.stops.get(groupId);
+        if (inFlight !== undefined) return inFlight;
+        put({ type: "group_stop_started", groupId });
+        const pending = api.stopGroup(groupId).finally(() => {
+          session.stops.delete(groupId);
+          put({ type: "group_stop_finished", groupId });
+        });
+        session.stops.set(groupId, pending);
+        return pending;
       }),
     };
   }, [nextSeq, sessions, enter, taskPushes]);

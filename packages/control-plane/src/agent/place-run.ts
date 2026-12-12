@@ -11,7 +11,7 @@ import {
   type UserId,
   type Viewer,
 } from "@baize/shared";
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { computers, groupMembers, groups, laneLeases, runs, workStreams } from "../db/schema.js";
 import { newId } from "../ids.js";
@@ -33,6 +33,8 @@ export type PlaceRunInput = {
   /** 换电脑后的接续接的是哪一轮。落行时认领那一轮的标记、沿用它的运行记录，认领不到就不建。 */
   readonly continuesRunId?: RunId;
   readonly handoffId?: HandoffId;
+  /** 进入事务拿到锁后再次核对当前回合/动作是否已被取消，被取消则放弃落库。 */
+  readonly shouldPlace?: () => boolean;
   readonly prompt: (runId: RunId, messageId: MessageId, placed: Placement) => Promise<Omit<Prompt, "runId" | "lane">>;
 };
 
@@ -49,7 +51,8 @@ export type PlaceRunResult =
     }
   | { readonly kind: "unplaced"; readonly reason: SelectionFailure }
   | { readonly kind: "not_member" }
-  | { readonly kind: "taken" };
+  | { readonly kind: "taken" }
+  | { readonly kind: "cancelled" };
 
 /** 这个 Bot 在这个群里选定的电脑。null 是没选过，走默认策略。 */
 export type ComputerPreference = ComputerKind | null;
@@ -125,6 +128,7 @@ export async function placeRun(
   await lockOwner(tx, input.ownerId, "shared");
   await shareBotRunsLock(tx, input.botId);
   await lockLaneComputers(tx, input.ownerId);
+  if (input.shouldPlace !== undefined && !input.shouldPlace()) return { kind: "cancelled" };
   // 解散群持着成员 Bot 的排他锁，等到这里它已经提交：解散的群和不在群里一样不建 run。
   const [member] = await tx
     .select({ computerKind: groupMembers.computerKind })
@@ -174,6 +178,7 @@ export async function placeRun(
   }
   const computerId = ComputerId.parse(lease.holderComputerId);
   await lockSettlement(tx, input.groupId, input.botId);
+  if (input.shouldPlace !== undefined && !input.shouldPlace()) return { kind: "cancelled" };
   const triggerMessageId =
     input.table === undefined
       ? input.triggerMessageId
@@ -257,19 +262,30 @@ export async function cancelLanes(tx: Tx, ownerId: UserId, botId: BotId): Promis
   return [...new Set(leases.map((lease) => ComputerId.parse(lease.holderComputerId)))];
 }
 
-/** 解散群时取消这个群里每个 Bot 的道。调用方持有这些 Bot 的排他锁，并已 lockLaneComputers。 */
-export async function cancelGroupLanes(tx: Tx, groupId: GroupId): Promise<ComputerId[]> {
+/** 解散或停止群时取消群里 Bot 的道。调用方持有这些 Bot 的排他锁，并已 lockLaneComputers。 */
+export async function cancelGroupLanes(tx: Tx, groupId: GroupId, botIds?: readonly BotId[]): Promise<ComputerId[]> {
+  if (botIds !== undefined && botIds.length === 0) return [];
   const leases = await tx
     .select()
     .from(laneLeases)
-    .where(eq(laneLeases.groupId, groupId))
+    .where(
+      botIds === undefined
+        ? eq(laneLeases.groupId, groupId)
+        : and(eq(laneLeases.groupId, groupId), inArray(laneLeases.botId, [...botIds])),
+    )
     .orderBy(asc(laneLeases.botId))
     .for("update");
-  for (const lease of leases)
+  for (const lease of leases) {
+    const nextEpoch = lease.epoch + 1;
+    await tx
+      .update(laneLeases)
+      .set({ epoch: nextEpoch, updatedAt: sql`now()` })
+      .where(and(eq(laneLeases.botId, lease.botId), eq(laneLeases.groupId, groupId)));
     await enqueueDownlink(tx, ComputerId.parse(lease.holderComputerId), {
       type: "cancel",
       lane: { botId: BotId.parse(lease.botId), groupId },
-      epoch: lease.epoch + 1,
+      epoch: nextEpoch,
     });
+  }
   return [...new Set(leases.map((lease) => ComputerId.parse(lease.holderComputerId)))];
 }

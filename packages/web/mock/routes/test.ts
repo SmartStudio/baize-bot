@@ -104,6 +104,15 @@ let pushRefused = false;
 export const currentTurns = (): Iterable<Extract<ServerPush, { type: "group_turn" }>> => activeTurns.values();
 export const refusingPush = (): boolean => pushRefused;
 
+export const clearActiveTurn = (groupId: GroupId, push: (event: ServerPush) => void): boolean => {
+  if (!activeTurns.has(groupId)) return false;
+  activeTurns.delete(groupId);
+  const epoch = (turnEpochs.get(groupId) ?? 0) + 1;
+  turnEpochs.set(groupId, epoch);
+  push({ type: "group_turn", groupId, epoch, current: null, next: [] });
+  return true;
+};
+
 export const testRoutes: Route = async ({ req, res, path, method, push }) => {
   if (method === "GET" && path === "/api/health") {
     send(res, 200, { ok: true });

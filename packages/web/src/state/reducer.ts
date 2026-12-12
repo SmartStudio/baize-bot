@@ -41,6 +41,7 @@ const enteredState = (action: Extract<Action, { type: "ready" }>): ReadyState =>
     unlistedCounts: {},
     offerOutcomes: {},
     offersInFlight: {},
+    stoppingGroups: {},
     messages: emptyShelf(),
     approvals: {},
     handoffs: {},
