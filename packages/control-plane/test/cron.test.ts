@@ -197,4 +197,61 @@ describe("cron 时区与合法性", () => {
       "2030-01-01T14:00:00.000Z",
     );
   });
+
+  it("离开 DST 窗口后 dueMoment 仍与 nextMoment 保持一致，不因 previousRuns 倒排丢失命中", () => {
+    const tz = "Pacific/Chatham";
+    const expr = "15,45 1,3 * * *";
+    const after = new Date("2030-09-28T14:00:00.000Z");
+
+    expect(nextMoment(expr, after, tz)?.toISOString()).toBe("2030-09-28T14:30:00.000Z");
+
+    for (const t of [
+      "2030-09-28T14:30:00.000Z",
+      "2030-09-28T16:59:59.000Z",
+      "2030-09-28T17:00:00.000Z",
+      "2030-09-28T17:17:00.000Z",
+      "2030-09-28T20:00:00.000Z",
+      "2030-09-29T11:29:59.000Z",
+    ]) {
+      expect(dueMoment(expr, after, new Date(t), tz)?.toISOString(), t).toBe("2030-09-28T14:30:00.000Z");
+    }
+
+    expect(dueMoment(expr, after, new Date("2030-09-29T11:30:00.000Z"), tz)?.toISOString()).toBe(
+      "2030-09-29T11:30:00.000Z",
+    );
+
+    const advancedAfter = new Date("2030-09-28T14:30:00.000Z");
+    expect(dueMoment(expr, advancedAfter, new Date("2030-09-28T17:00:00.000Z"), tz)).toBeNull();
+    expect(dueMoment(expr, advancedAfter, new Date("2030-09-28T20:00:00.000Z"), tz)).toBeNull();
+
+    // 长停机跨越 DST 拨快与多日空窗时，只落到最近已发生的整分。
+    const longAfter = new Date("2030-09-20T00:00:00.000Z");
+    expect(dueMoment("15,45 3 * * *", longAfter, new Date("2030-09-28T14:15:00.000Z"), tz)?.toISOString()).toBe(
+      "2030-09-27T15:00:00.000Z",
+    );
+    expect(dueMoment("15,45 3 * * *", longAfter, new Date("2030-09-28T14:30:00.000Z"), tz)?.toISOString()).toBe(
+      "2030-09-28T14:30:00.000Z",
+    );
+    expect(dueMoment("15,45 3 * * *", longAfter, new Date("2030-09-28T20:00:00.000Z"), tz)?.toISOString()).toBe(
+      "2030-09-28T14:30:00.000Z",
+    );
+
+    // 跨年 * * * * * 长停机也能经二分搜索快速对齐到 DST 边界前后的最后一次命中。
+    expect(
+      dueMoment(
+        "* * * * *",
+        new Date("2029-01-01T00:00:00.000Z"),
+        new Date("2030-11-03T06:30:00.000Z"),
+        "America/New_York",
+      )?.toISOString(),
+    ).toBe("2030-11-03T05:59:00.000Z");
+    expect(
+      dueMoment(
+        "* * * * *",
+        new Date("2029-01-01T00:00:00.000Z"),
+        new Date("2030-09-28T17:17:00.000Z"),
+        "Pacific/Chatham",
+      )?.toISOString(),
+    ).toBe("2030-09-28T17:17:00.000Z");
+  });
 });
