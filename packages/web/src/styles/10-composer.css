@@ -40,14 +40,42 @@
   box-shadow: var(--ring-focus);
 }
 
+.stop-button {
+  display: inline-flex;
+  flex: none;
+  gap: var(--space-2);
+  align-items: center;
+  justify-content: center;
+  height: var(--control-h-md);
+  padding: 0 var(--space-4);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-full);
+  background: var(--bg-surface);
+  color: var(--danger);
+  font: var(--type-ui);
+}
+
+.stop-button:hover:not(:disabled) {
+  background: var(--danger-soft);
+}
+
+.stop-button:disabled {
+  opacity: 0.6;
+}
+
 .send-button {
   display: grid;
+  flex: none;
   width: var(--control-h-md);
   height: var(--control-h-md);
   border-radius: var(--radius-full);
   background: var(--btn-primary-bg);
   color: var(--btn-primary-fg);
   place-items: center;
+}
+
+.window.is-narrow .stop-button {
+  height: var(--space-10);
 }
 
 .window.is-narrow .send-button {

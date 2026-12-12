@@ -22,7 +22,12 @@ export type WorkAppender = (frame: WorkAppend) => Promise<WorkAppendOutcome>;
 
 export interface LaneSessionFence {
   headers(runId: RunId | undefined): Readonly<Record<string, string>>;
-  beforeEffect(runId: RunId, callId: string, action: GateDecision["action"]): Promise<string | null>;
+  beforeEffect(
+    runId: RunId,
+    callId: string,
+    action: GateDecision["action"],
+    options?: { readonly ephemeral?: boolean },
+  ): Promise<string | null>;
   toolSettled(runId: RunId, callId: string): void;
 }
 
@@ -59,9 +64,14 @@ export interface RunLane {
   readonly stream: "chat" | "table";
 }
 
+type PendingEffect = {
+  readonly cancel: (result?: WorkAppendOutcome) => void;
+  readonly ephemeral: boolean;
+};
+
 export class LaneFence implements LaneSessionFence {
   #runs = new Map<RunId, RunLane>();
-  #effects = new Map<RunId, Map<string, (result?: WorkAppendOutcome) => void>>();
+  #effects = new Map<RunId, Map<string, PendingEffect>>();
   #append: () => WorkAppender | undefined;
   #flush: ((runId: RunId) => Promise<WorkAppendOutcome>) | undefined;
 
@@ -85,15 +95,15 @@ export class LaneFence implements LaneSessionFence {
 
   remove(runId: RunId): void {
     this.#runs.delete(runId);
-    for (const cancel of this.#effects.get(runId)?.values() ?? []) cancel();
+    for (const effect of this.#effects.get(runId)?.values() ?? []) effect.cancel();
   }
 
   interruptAll(): void {
-    for (const effects of this.#effects.values()) for (const cancel of effects.values()) cancel();
+    for (const effects of this.#effects.values()) for (const effect of effects.values()) effect.cancel();
   }
 
   supersede(runId: RunId): void {
-    for (const cancel of this.#effects.get(runId)?.values() ?? []) cancel({ kind: "stale_epoch" });
+    for (const effect of this.#effects.get(runId)?.values() ?? []) effect.cancel({ kind: "stale_epoch" });
   }
 
   headers(runId: RunId | undefined): Readonly<Record<string, string>> {
@@ -102,7 +112,9 @@ export class LaneFence implements LaneSessionFence {
   }
 
   pendingCalls(runId: RunId): readonly string[] {
-    return [...(this.#effects.get(runId)?.keys() ?? [])];
+    return [...(this.#effects.get(runId)?.entries() ?? [])].flatMap(([callId, effect]) =>
+      effect.ephemeral ? [] : [callId],
+    );
   }
 
   toolSettled(runId: RunId, callId: string): void {
@@ -111,7 +123,12 @@ export class LaneFence implements LaneSessionFence {
     if (effects?.size === 0) this.#effects.delete(runId);
   }
 
-  async beforeEffect(runId: RunId, callId: string, action: GateDecision["action"]): Promise<string | null> {
+  async beforeEffect(
+    runId: RunId,
+    callId: string,
+    action: GateDecision["action"],
+    options?: { readonly ephemeral?: boolean },
+  ): Promise<string | null> {
     if (action === "read" || action === "write_workspace") return null;
     const lane = this.#runs.get(runId);
     const append = this.#append();
@@ -120,8 +137,8 @@ export class LaneFence implements LaneSessionFence {
     const cancelled = new Promise<WorkAppendOutcome>((resolve) => {
       cancel = (result) => resolve(result ?? { kind: "disconnected" });
     });
-    const effects = this.#effects.get(runId) ?? new Map<string, (result?: WorkAppendOutcome) => void>();
-    effects.set(callId, cancel);
+    const effects = this.#effects.get(runId) ?? new Map<string, PendingEffect>();
+    effects.set(callId, { cancel, ephemeral: options?.ephemeral === true });
     this.#effects.set(runId, effects);
     let result: WorkAppendOutcome;
     try {

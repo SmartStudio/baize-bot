@@ -348,8 +348,12 @@ function clearTextPrefixes(runId: RunId): void {
   costBookings.delete(runId);
 }
 
+export function clearStoppedRuns(runIds: readonly RunId[]): void {
+  for (const runId of runIds) clearTextPrefixes(runId);
+}
+
 /** 收成定稿的 Bot 文字沿用流式那条推送：空 delta 带 done 和收尾那次写下的 revision，客户端照常把它收尾。 */
-function pushSettled(push: PushHub, ownerId: UserId, settled: readonly Message[]): void {
+export function pushSettled(push: PushHub, ownerId: UserId, settled: readonly Message[]): void {
   for (const message of settled) {
     push.push(ownerId, {
       type: "message_delta",

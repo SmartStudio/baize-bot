@@ -64,6 +64,7 @@ import {
   SkillId,
   SkillListResponse,
   SkillResponse,
+  StopGroupResponse,
   TaskId,
   TodayResponse,
   ToolConnectionId,
@@ -91,6 +92,7 @@ import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { routePath } from "hono/route";
 import { z } from "zod";
 import { dispatchUserMessage, settleApproval, settleByReply } from "../agent/dispatch.js";
+import { clearStoppedRuns, pushSettled } from "../agent/events.js";
 import { clearGroupContinuations } from "../agent/continuation.js";
 import type { AgentHub } from "../agent/hub.js";
 import { computerAvailability, withDispatchable } from "../agent/computer-availability.js";
@@ -112,6 +114,7 @@ import { ensureComputer, findComputerById, listComputers, resetComputerToken } f
 import { deleteGrant, listGrants } from "../repo/grants.js";
 import { createGroup, findGroup, listGroups } from "../repo/groups.js";
 import { archiveGroup } from "../repo/archive-group.js";
+import { stopGroup } from "../repo/stop-group.js";
 import { findLiveGroupId } from "../repo/live-groups.js";
 import { appendMessageIfGroupAlive, findOwnedMessage, listGroupBots, listMessages } from "../repo/messages.js";
 import { SESSION_COOKIE, createSession, deleteSession, userForSession } from "../repo/sessions.js";
@@ -1014,6 +1017,40 @@ export function createApp(deps: AppDeps): Hono<Env> & { closeMcpClients(): Promi
     for (const routineId of archived.routineIds) await pushRoutineUpdated(routineDeps, routineId);
     hub.push(ownerId, { type: "group_archived", groupId: groupId.data });
     return c.body(null, 204);
+  });
+
+  app.post("/api/groups/:id/stop", async (c) => {
+    const groupId = GroupId.safeParse(c.req.param("id"));
+    if (!groupId.success) return c.json(NOT_FOUND, 404);
+    const ownerId = c.get("user").id;
+    const owned = await findLiveGroupId(db, ownerId, groupId.data);
+    if (owned === null) return c.json(NOT_FOUND, 404);
+    try {
+      await assertNotTable(db, owned);
+    } catch (error) {
+      if (error instanceof TableGroupError) return c.json({ error: error.message }, 409);
+      throw error;
+    }
+    const hadActiveTurn = deps.groupTurns.has(owned);
+    deps.groupTurns.cancel(owned);
+    const result = await stopGroup(db, ownerId, owned, { hadActiveTurn });
+    if (result.kind === "not_found") return c.json(NOT_FOUND, 404);
+    if (result.kind === "poker_table") return c.json({ error: new TableGroupError().message }, 409);
+    for (const computerId of result.cancelComputers) await agents.flushOutbox(computerId);
+    for (const runId of result.endedRunIds) await deps.groupTurns.abandon(owned, runId);
+    clearStoppedRuns(result.endedRunIds);
+    for (const approval of result.expired) hub.push(ownerId, { type: "approval_updated", approval });
+    for (const message of result.failedTools) hub.push(ownerId, { type: "message", message });
+    pushSettled(hub, ownerId, result.settled);
+    if (result.notice !== null) hub.push(ownerId, { type: "message", message: result.notice });
+    for (const routineId of result.routineIds) await pushRoutineUpdated(routineDeps, routineId);
+    return c.json(
+      StopGroupResponse.parse({
+        stopped: result.stopped,
+        cancelledRuns: result.endedRunIds.length,
+        expiredApprovals: result.expired.length,
+      }),
+    );
   });
 
   app.get("/api/groups/:id/messages", async (c) => {

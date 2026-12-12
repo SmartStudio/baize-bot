@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowDown, SendHorizontal, Sparkles, Users } from "lucide-react";
+import { ArrowDown, SendHorizontal, Sparkles, Square, Users } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 import type { Bot, BotId, ChecklistItem, GroupId, Message, MessageId, Skill } from "@baize/shared";
 import {
@@ -44,6 +44,8 @@ type Props = {
   contentActions: ContentActions;
   skills: Record<BotId, Skill[]>;
   onSend: (groupId: GroupId, text: string) => Promise<void>;
+  onStop: (groupId: GroupId) => Promise<void>;
+  stopping: boolean;
   onDecide: DecideApproval;
   onDecideSkillOffer: DecideSkillOffer;
   onDecidePreferenceOffer: DecidePreferenceOffer;
@@ -62,6 +64,22 @@ type Props = {
 // 单 Bot 群没有清单。写成字面量的话每次渲染都是新身份，白让回合组件重画一遍。
 const NO_CHECKLIST: ChecklistItem[] = [];
 const NO_OPEN_TOOLS: ReadonlySet<MessageId> = new Set();
+
+export const hasActiveTurn = (
+  groupId: GroupId,
+  turn: GroupTurn | undefined,
+  messages: readonly Message[],
+  approvals: ApprovalTable,
+): boolean =>
+  turn?.current != null ||
+  (turn?.next.length ?? 0) > 0 ||
+  messages.some(
+    (message) =>
+      message.groupId === groupId &&
+      ((message.body.kind === "bot" && message.body.streaming) ||
+        (message.body.kind === "tool_call" && message.body.status === "running")),
+  ) ||
+  Object.values(approvals).some((approval) => approval.groupId === groupId && approval.status === "pending");
 
 // 正在打的那个 @。光标永远在末尾，所以只认结尾这一段：@ 之后还没打空格的字。
 const MENTION = /@([^\s@]*)$/;
@@ -171,6 +189,8 @@ export const ChatPanel = ({
   contentActions,
   skills,
   onSend,
+  onStop,
+  stopping,
   onDecide,
   onDecideSkillOffer,
   onDecidePreferenceOffer,
@@ -316,6 +336,7 @@ export const ChatPanel = ({
   }, [conversation, skills, onLoadSkills]);
 
   const picker = pickerOff ? null : pickerOf(draft);
+  const activeTurn = hasActiveTurn(groupId, turn, messages, approvals);
   // @ 是在多 Bot 群里点名派活，单 Bot 群里只有一个人会接，这个菜单就是噪音。
   const mentioned = picker?.kind === "mention" && team ? members.filter((bot) => bot.name.includes(picker.typing)) : [];
   // `/` 列的是这个群里全部成员会做的活，单 Bot 群也要出。
@@ -572,6 +593,22 @@ export const ChatPanel = ({
               if (e.key === "Escape") setPickerOff(true);
             }}
           />
+          {activeTurn || stopping ? (
+            <button
+              type="button"
+              className="stop-button"
+              data-testid="composer-stop"
+              disabled={stopping}
+              aria-label={stopping ? "正在停止" : "停止当前回合"}
+              onClick={() => {
+                if (stopping) return;
+                void onStop(groupId).catch(failed("没能停下来，再试一次"));
+              }}
+            >
+              <Square size={12} fill="currentColor" aria-hidden="true" />
+              <span>{stopping ? "停止中" : "停止"}</span>
+            </button>
+          ) : null}
           <button type="submit" className="send-button" data-testid="composer-send" aria-label="发送">
             <SendHorizontal size={16} />
           </button>
