@@ -1,9 +1,9 @@
 import { BotId, type Approval, type ComputerId, type GroupId, type Message, RunId, type UserId } from "@baize/shared";
-import { and, asc, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { cancelGroupLanes, lockLaneComputers } from "../agent/place-run.js";
 import type { Db } from "../db/client.js";
-import { agentOutbox, approvals, groupMembers, groups, handoffs, pokerTables, runs } from "../db/schema.js";
-import { appendMessage, failRunningToolCalls, settleStreamingText } from "./messages.js";
+import { agentOutbox, approvals, groupMembers, groups, handoffs, messages, pokerTables, runs } from "../db/schema.js";
+import { appendMessage, failRunningToolCalls, settleStreamingText, type Tx } from "./messages.js";
 import { settleRoutineRun } from "./routines.js";
 import { toApproval } from "./rows.js";
 import { exclusiveBotRunsLock, lockOwner, lockSettlement } from "./runs.js";
@@ -83,11 +83,11 @@ export async function stopGroup(
       .where(and(eq(runs.groupId, groupId), eq(runs.continueRequested, true)))
       .returning({ id: runs.id, routineRunId: runs.routineRunId, endedAt: runs.endedAt });
 
-    const now = new Date();
+    const stoppedAt = sql<Date>`now()`;
     const ended = (
       await tx
         .update(runs)
-        .set({ endedAt: now, chargedAt: now })
+        .set({ endedAt: stoppedAt, chargedAt: stoppedAt })
         .where(and(eq(runs.groupId, groupId), isNull(runs.endedAt)))
         .returning({ id: runs.id, botId: runs.botId, routineRunId: runs.routineRunId })
     ).toSorted((a, b) => a.id.localeCompare(b.id));
@@ -143,7 +143,9 @@ export async function stopGroup(
       clearedContinuations.length > 0 ||
       droppedHandoffs.length > 0 ||
       expired.length > 0;
-    const notice = stopped ? await appendMessage(tx, groupId, { kind: "system", text: GROUP_STOPPED_NOTE }) : null;
+    const notice = stopped
+      ? await appendMessage(tx, groupId, { kind: "system", text: GROUP_STOPPED_NOTE }, null, stoppedAt)
+      : null;
 
     return {
       kind: "stopped",
@@ -157,4 +159,31 @@ export async function stopGroup(
       routineIds: [...new Set(routineIds)],
     };
   });
+}
+
+/**
+ * 判断这条 run 是否已被 `/stop`（或与停止同一事务时刻落下的停跑提示）终止。
+ * 通过 `FOR SHARE` 锁住 runs 行：若 `/stop` 事务尚未提交则等待它提交后再读快照；
+ * 若已进入 `run_done` 正常确认上下文（`contextConfirmedAt !== null`）或仍未结束（`endedAt === null`），快速返回 false，不影响正常收尾后迟到的可靠帧。
+ */
+export async function isRunStopped(db: Db | Tx, runId: RunId, groupId: GroupId): Promise<boolean> {
+  const [run] = await db
+    .select({ endedAt: runs.endedAt, contextConfirmedAt: runs.contextConfirmedAt })
+    .from(runs)
+    .where(eq(runs.id, runId))
+    .for("share");
+  if (run === undefined || run.endedAt === null || run.contextConfirmedAt !== null) return false;
+  const [notice] = await db
+    .select({ id: messages.id })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.groupId, groupId),
+        sql`${messages.createdAt} = (SELECT ${runs.endedAt} FROM ${runs} WHERE ${runs.id} = ${runId})`,
+        sql`${messages.body} ->> 'kind' = 'system'`,
+        sql`${messages.body} ->> 'text' = ${GROUP_STOPPED_NOTE}`,
+      ),
+    )
+    .limit(1);
+  return notice !== undefined;
 }

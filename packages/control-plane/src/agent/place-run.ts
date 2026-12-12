@@ -33,6 +33,8 @@ export type PlaceRunInput = {
   /** 换电脑后的接续接的是哪一轮。落行时认领那一轮的标记、沿用它的运行记录，认领不到就不建。 */
   readonly continuesRunId?: RunId;
   readonly handoffId?: HandoffId;
+  /** 进入事务拿到锁后再次核对当前回合/动作是否已被取消，被取消则放弃落库。 */
+  readonly shouldPlace?: () => boolean;
   readonly prompt: (runId: RunId, messageId: MessageId, placed: Placement) => Promise<Omit<Prompt, "runId" | "lane">>;
 };
 
@@ -49,7 +51,8 @@ export type PlaceRunResult =
     }
   | { readonly kind: "unplaced"; readonly reason: SelectionFailure }
   | { readonly kind: "not_member" }
-  | { readonly kind: "taken" };
+  | { readonly kind: "taken" }
+  | { readonly kind: "cancelled" };
 
 /** 这个 Bot 在这个群里选定的电脑。null 是没选过，走默认策略。 */
 export type ComputerPreference = ComputerKind | null;
@@ -125,6 +128,7 @@ export async function placeRun(
   await lockOwner(tx, input.ownerId, "shared");
   await shareBotRunsLock(tx, input.botId);
   await lockLaneComputers(tx, input.ownerId);
+  if (input.shouldPlace !== undefined && !input.shouldPlace()) return { kind: "cancelled" };
   // 解散群持着成员 Bot 的排他锁，等到这里它已经提交：解散的群和不在群里一样不建 run。
   const [member] = await tx
     .select({ computerKind: groupMembers.computerKind })
@@ -174,6 +178,7 @@ export async function placeRun(
   }
   const computerId = ComputerId.parse(lease.holderComputerId);
   await lockSettlement(tx, input.groupId, input.botId);
+  if (input.shouldPlace !== undefined && !input.shouldPlace()) return { kind: "cancelled" };
   const triggerMessageId =
     input.table === undefined
       ? input.triggerMessageId

@@ -98,7 +98,7 @@ type Turn = {
   readonly ownerId: UserId;
   readonly epoch: number;
   readonly members: readonly RoutingMember[];
-  readonly send: (speaker: Speaker, includeRecent: boolean) => Promise<SendOutcome>;
+  readonly send: (speaker: Speaker, includeRecent: boolean, isActive: () => boolean) => Promise<SendOutcome>;
   readonly seen: Set<string>;
   /** 说过正文的 run。运行器每个文字块一条消息，一个 run 的正文只算一句，不然一段带工具的长回复就撞上限。 */
   readonly talked: Set<RunId>;
@@ -378,7 +378,7 @@ export class GroupTurns {
     turn.stage = { kind: "sending", speaker, deleted: false };
     let outcome: SendOutcome;
     try {
-      outcome = await turn.send(speaker, turn.dispatched > 0);
+      outcome = await turn.send(speaker, turn.dispatched > 0, () => this.#turns.get(turn.groupId) === turn);
     } catch (error) {
       if (this.#turns.get(turn.groupId) !== turn) return "closed";
       await this.#failDispatch(turn, speaker, error);
