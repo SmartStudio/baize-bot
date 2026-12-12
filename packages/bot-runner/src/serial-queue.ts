@@ -15,7 +15,7 @@ interface Entry<T> {
 
 export class SerialQueue<T> {
   private active: Entry<T> | null = null;
-  private queued: Entry<T>[] = [];
+  private readonly queued: Entry<T>[] = [];
   private readonly discarded: Entry<T>[] = [];
   private drainScheduled = false;
 
@@ -56,18 +56,23 @@ export class SerialQueue<T> {
 
   discard(predicate: (value: T) => boolean, onDiscard?: (value: T) => void): readonly T[] {
     const removed: T[] = [];
-    const remaining: Entry<T>[] = [];
-    for (const entry of this.queued) {
-      if (!predicate(entry.value)) {
-        remaining.push(entry);
-        continue;
+    let index = 0;
+    try {
+      while (index < this.queued.length) {
+        const entry = this.queued[index];
+        if (entry === undefined || !predicate(entry.value)) {
+          index += 1;
+          continue;
+        }
+        // 命中即刻摘除，避免 predicate 在后续条目抛错时把已丢弃项同时留在 queued 和 discarded 里。
+        this.queued.splice(index, 1);
+        entry.onDiscard = onDiscard === undefined ? null : () => onDiscard(entry.value);
+        this.discarded.push(entry);
+        removed.push(entry.value);
       }
-      entry.onDiscard = onDiscard === undefined ? null : () => onDiscard(entry.value);
-      this.discarded.push(entry);
-      removed.push(entry.value);
+    } finally {
+      if (removed.length > 0) this.scheduleDrain();
     }
-    this.queued = remaining;
-    if (removed.length > 0) this.scheduleDrain();
     return removed;
   }
 

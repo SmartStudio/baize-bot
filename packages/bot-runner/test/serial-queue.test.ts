@@ -342,6 +342,50 @@ describe("SerialQueue", () => {
     expect(idleDone).toBe(true);
     expect(executed).toEqual(["running:start", "running:end", "high:start", "high:end", "low:start", "low:end"]);
   });
+
+  it("discard 的 predicate 在后项抛错时，已匹配的前项仍立即移出队列且不重复执行，后续未检查项保留", async () => {
+    const queue = new SerialQueue<string>();
+    const executed: string[] = [];
+    const discarded: string[] = [];
+
+    const opA = vi.fn(async () => {
+      executed.push("A");
+    });
+    const opB = vi.fn(async () => {
+      executed.push("B");
+    });
+    const opC = vi.fn(async () => {
+      executed.push("C");
+    });
+
+    const pA = queue.enqueue("A", opA, { priority: 1 });
+    const pB = queue.enqueue("B", opB);
+    const pC = queue.enqueue("C", opC);
+
+    expect(() =>
+      queue.discard(
+        (value) => {
+          if (value === "A") return true;
+          if (value === "B") throw new Error("predicate boom");
+          return false;
+        },
+        (value) => discarded.push(value),
+      ),
+    ).toThrow("predicate boom");
+
+    expect(queue.find((v) => v === "A")).toBeNull();
+    expect(queue.find((v) => v === "B")).toEqual({ phase: "queued", value: "B" });
+    expect(queue.find((v) => v === "C")).toEqual({ phase: "queued", value: "C" });
+
+    await queue.idle();
+    await Promise.all([pA, pB, pC]);
+
+    expect(discarded).toEqual(["A"]);
+    expect(opA).not.toHaveBeenCalled();
+    expect(opB).toHaveBeenCalledTimes(1);
+    expect(opC).toHaveBeenCalledTimes(1);
+    expect(executed).toEqual(["B", "C"]);
+  });
 });
 
 describe("runner 队列优先级", () => {
