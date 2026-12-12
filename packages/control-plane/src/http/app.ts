@@ -54,6 +54,8 @@ import {
   ProjectResponse,
   RegisterRequest,
   RegisterResponse,
+  RescheduleDraftRequest,
+  RescheduleDraftResponse,
   ReturnPlanResponse,
   RoutineId,
   RoutineListResponse,
@@ -80,6 +82,7 @@ import {
   UpdateTaskResponse,
   UpdateToolRequest,
   UsageResponse,
+  type NonSchedulableDraftStatus,
   type Settings,
   type User,
   type UserId,
@@ -104,7 +107,14 @@ import { DiscoveryError, discoverTools } from "../mcp/discover.js";
 import { assertNotTable, TableGroupError } from "../poker/store.js";
 import { createPlaceholder, findAccount, listAccounts, setAccountTier } from "../repo/accounts.js";
 import { findApprovalId, listApprovals } from "../repo/approvals.js";
-import { approvePlan, decideDraft, listDraftsForPage, listPlansForPage, returnPlan } from "../repo/drafts.js";
+import {
+  approvePlan,
+  decideDraft,
+  listDraftsForPage,
+  listPlansForPage,
+  rescheduleDraft,
+  returnPlan,
+} from "../repo/drafts.js";
 import { listHandoffs } from "../repo/handoffs.js";
 import { createBot, deleteBot, ensureAssistant, findBot, listBots, setRunState, updateBot } from "../repo/bots.js";
 import { TABLE_ROLES } from "../repo/poker-presets.js";
@@ -229,6 +239,14 @@ const UNAUTHORIZED = { error: "请先登录" } as const;
 const NO_ACCOUNT = { error: "没有这个账号" } as const;
 const NO_COMPUTER = { error: "没有这台电脑" } as const;
 const NO_DRAFT = { error: "没有这条草稿" } as const;
+const RESCHEDULE_REFUSAL: Record<NonSchedulableDraftStatus, string> = {
+  publishing: "这条草稿正在发布，不能改期",
+  submitting: "这条草稿正在发布，不能改期",
+  unconfirmed: "这条草稿发布结果待核实，不能改期",
+  published: "这条草稿已经发出，不能改期",
+  returned: "这条草稿已退回，不能改期",
+  failed: "这条草稿发布失败，不能改期",
+};
 const NO_PLAN = { error: "没有这份计划" } as const;
 const NO_BOT = { error: "没有这个 Bot" } as const;
 /** 建、改名、复制、点存四条路撞的是同一个唯一索引，所以回的也是同一句话。 */
@@ -547,6 +565,19 @@ export function createApp(deps: AppDeps): Hono<Env> & { closeMcpClients(): Promi
     hub.push(ownerId, { type: "draft_updated", draft });
     if (brand !== null) await announceBrand(brandDeps, ownerId, brand);
     return c.json(DecideDraftResponse.parse({ draft }));
+  });
+
+  app.patch("/api/drafts/:id/schedule", async (c) => {
+    const id = DraftId.safeParse(c.req.param("id"));
+    if (!id.success) return c.json(NO_DRAFT, 404);
+    const body = await readJson(c.req.raw, RescheduleDraftRequest);
+    if (!body.ok) return c.json({ error: body.error }, 400);
+    const ownerId = c.get("user").id;
+    const result = await rescheduleDraft(db, ownerId, id.data, body.value.scheduledAt);
+    if (result.kind === "not_found") return c.json(NO_DRAFT, 404);
+    if (result.kind === "not_schedulable") return c.json({ error: RESCHEDULE_REFUSAL[result.status] }, 409);
+    hub.push(ownerId, { type: "draft_updated", draft: result.draft });
+    return c.json(RescheduleDraftResponse.parse({ draft: result.draft }));
   });
 
   app.post("/api/plans/:id/approve", async (c) => {

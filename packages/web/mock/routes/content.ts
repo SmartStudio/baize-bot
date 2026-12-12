@@ -5,6 +5,8 @@ import {
   DecideDraftRequest,
   LoginAccountRequest,
   OAuthPlatform,
+  RescheduleDraftRequest,
+  RescheduleDraftResponse,
   UpdateAccountRequest,
 } from "@baize/shared";
 import {
@@ -14,6 +16,7 @@ import {
   createAccount,
   decideDraft,
   loginAccount,
+  rescheduleDraft,
   setAccountTier,
   settlePlan,
 } from "../state.js";
@@ -28,6 +31,21 @@ const pushBrandIfChanged = (push: Push, before: number | undefined): void => {
 };
 
 export const contentRoutes: Route = async ({ req, res, path, method, push }) => {
+  const scheduleMatch = /^\/api\/drafts\/([^/]+)\/schedule$/.exec(path);
+  if (scheduleMatch !== null && method === "PATCH") {
+    const parsed = RescheduleDraftRequest.safeParse(await readBody(req));
+    if (!parsed.success) send(res, 400, { error: parsed.error.issues[0]?.message ?? "请求体不合法" });
+    else {
+      const outcome = rescheduleDraft(idOf(scheduleMatch), parsed.data.scheduledAt);
+      if (!outcome.ok) send(res, outcome.status, { error: outcome.error });
+      else {
+        push({ type: "draft_updated", draft: outcome.value });
+        send(res, 200, RescheduleDraftResponse.parse({ draft: outcome.value }));
+      }
+    }
+    return true;
+  }
+
   const draftMatch = /^\/api\/drafts\/([^/]+)$/.exec(path);
   if (draftMatch !== null && method === "POST") {
     const parsed = DecideDraftRequest.safeParse(await readBody(req));

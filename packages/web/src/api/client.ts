@@ -39,6 +39,7 @@ import {
   PreferenceResponse,
   MessageResponse,
   RegisterResponse,
+  RescheduleDraftResponse,
   RoutineListResponse,
   RoutineResponse,
   SendMessageResponse,
@@ -52,6 +53,7 @@ import {
   type AccountId,
   type ApprovePlanRequest,
   type DecideDraftRequest,
+  type RescheduleDraftRequest,
   type UpdateAccountRequest,
   type CreateAccountRequest,
   type ApprovalId,
@@ -216,6 +218,8 @@ export const createApi = (signal?: AbortSignal) => {
       json(DecideApprovalResponse, await send("POST", `/approvals/${encodeURIComponent(id)}`, request)),
     decideDraft: async (id: DraftId, request: DecideDraftRequest) =>
       json(DecideDraftResponse, await send("POST", `/drafts/${encodeURIComponent(id)}`, request)),
+    rescheduleDraft: async (id: DraftId, request: RescheduleDraftRequest) =>
+      json(RescheduleDraftResponse, await send("PATCH", `/drafts/${encodeURIComponent(id)}/schedule`, request)),
     approvePlan: async (id: ContentPlanId, request: ApprovePlanRequest) =>
       json(ApprovePlanResponse, await send("POST", `/plans/${encodeURIComponent(id)}/approve`, request)),
     returnPlan: async (id: ContentPlanId) =>

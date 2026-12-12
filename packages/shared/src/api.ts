@@ -240,6 +240,12 @@ export const DecideDraftRequest = z.discriminatedUnion("decision", [
 export type DecideDraftRequest = z.infer<typeof DecideDraftRequest>;
 export const DecideDraftResponse = z.object({ draft: Draft });
 
+// PATCH /api/drafts/:id/schedule 调整草稿定时或取消定时（null）。只改 scheduledAt，不动内容与审批指纹。
+export const RescheduleDraftRequest = z.object({ scheduledAt: Timestamp.nullable() }).strict();
+export type RescheduleDraftRequest = z.infer<typeof RescheduleDraftRequest>;
+export const RescheduleDraftResponse = z.object({ draft: Draft });
+export type RescheduleDraftResponse = z.infer<typeof RescheduleDraftResponse>;
+
 // POST /api/plans/:id/approve 一次批准整份计划。
 export const ApprovePlanRequest = z
   .object({ edits: z.array(z.object({ draftId: DraftId, content: DraftContent }).strict()).max(20) })

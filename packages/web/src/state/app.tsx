@@ -104,6 +104,7 @@ export type AppActions = {
   sendMessage: (groupId: GroupId, text: string) => Promise<void>;
   decideApproval: (approvalId: ApprovalId, request: DecideApprovalRequest) => Promise<void>;
   decideDraft: (draftId: DraftId, request: DecideDraftRequest) => Promise<void>;
+  rescheduleDraft: (draftId: DraftId, scheduledAt: string | null) => Promise<void>;
   approvePlan: (planId: ContentPlanId, request: ApprovePlanRequest) => Promise<void>;
   returnPlan: (planId: ContentPlanId) => Promise<void>;
   // 首页快照里带着草稿和计划，顺手补进同一张表，首页展开的卡和群里的卡读的是同一份。登录过期时是 undefined。
@@ -414,6 +415,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const [nextSeq] = useState(createClock);
   const [sessions] = useState(createSessions);
   const [taskPushes] = useState(createTaskPushes);
+  const [reschedulingInFlight] = useState(() => new Set<string>());
 
   // 入口数据齐了才进会话；这期间有了更新的尝试，这一次整个作废，返回 null。
   const enter = useMemo(
@@ -572,6 +574,26 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         const { draft } = await api.decideDraft(draftId, request);
         put({ type: "content_loaded", drafts: [draft], plans: [], seq });
         put({ type: "today_version_bumped" });
+      }),
+      rescheduleDraft: signedIn(async ({ api, put, session }, draftId: DraftId, scheduledAt: string | null) => {
+        const key = `${session.id}:${draftId}`;
+        if (reschedulingInFlight.has(key)) return;
+        reschedulingInFlight.add(key);
+        put({ type: "draft_reschedule_started", draftId });
+        const seq = nextSeq();
+        try {
+          const { draft } = await api.rescheduleDraft(draftId, { scheduledAt });
+          put({ type: "content_loaded", drafts: [draft], plans: [], seq });
+          put({ type: "today_version_bumped" });
+        } catch (cause) {
+          if (cause instanceof RequestFailed && cause.status === 409) {
+            put({ type: "today_version_bumped" });
+          }
+          throw cause;
+        } finally {
+          reschedulingInFlight.delete(key);
+          put({ type: "draft_reschedule_finished", draftId });
+        }
       }),
       approvePlan: signedIn(async ({ api, put }, planId: ContentPlanId, request: ApprovePlanRequest) => {
         const seq = nextSeq();
@@ -959,7 +981,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         put({ type: "today_version_bumped" });
       }),
     };
-  }, [nextSeq, sessions, enter, taskPushes]);
+  }, [nextSeq, sessions, enter, taskPushes, reschedulingInFlight]);
 
   useEffect(() => {
     const attempt = sessions.attempt();

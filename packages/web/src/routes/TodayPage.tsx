@@ -15,12 +15,15 @@ import type {
   AccountId,
   ApprovalId,
   DecideApprovalRequest,
+  Draft,
+  DraftId,
   GroupId,
   MessageBody,
   MessageId,
   TodayAssistantLine,
   TodayResponse,
 } from "@baize/shared";
+import { ContentCalendar } from "../components/calendar/ContentCalendar.js";
 import { PLATFORM, accountText, draftText, timeText } from "../components/messages/content.js";
 import { DraftCard, PlanCard, type ContentActions } from "../components/messages/DraftCards.js";
 import type { BotLookup } from "../components/messages/MessageView.js";
@@ -474,14 +477,18 @@ const TodaySection = ({
   title,
   id,
   count,
+  view,
+  aside,
   children,
 }: {
   title: string;
   id: "pending" | "done" | "running" | "next";
   count: number;
+  view?: "list" | "calendar";
+  aside?: React.ReactNode;
   children: React.ReactNode;
 }) => (
-  <section className="today-section" id={`today-${id}`} data-testid={`today-${id}`}>
+  <section className="today-section" id={`today-${id}`} data-testid={`today-${id}`} data-view={view}>
     <header className="today-section-head">
       <h2>{title}</h2>
       {count > 0 ? (
@@ -489,6 +496,7 @@ const TodaySection = ({
           {count}
         </span>
       ) : null}
+      {aside}
     </header>
     {children}
   </section>
@@ -509,12 +517,34 @@ const AssistantLatest = ({ line, onOpen }: { line: TodayAssistantLine; onOpen: (
   </div>
 );
 
+function collectTodayDrafts(data: TodayResponse, liveDrafts: Record<DraftId, Draft>): Draft[] {
+  const seen = new Set<DraftId>();
+  const collected: Draft[] = [];
+  const push = (draft: Draft) => {
+    if (seen.has(draft.id)) return;
+    seen.add(draft.id);
+    collected.push(liveDrafts[draft.id] ?? draft);
+  };
+  for (const item of data.next) {
+    if (item.kind === "draft") push(item.draft);
+  }
+  for (const item of data.pending) {
+    if (item.kind === "plan") {
+      for (const draft of item.drafts) push(draft);
+    } else if (item.kind === "draft") {
+      push(item.draft);
+    }
+  }
+  return collected;
+}
+
 type Props = {
   today: Today;
   userName: string;
   cards: Cards;
   onSend: (groupId: GroupId, text: string) => Promise<void>;
   onDecide: PendingProps["onDecide"];
+  onRescheduleDraft: (draftId: DraftId, scheduledAt: string | null) => Promise<void>;
   onOpenGroup: (groupId: GroupId) => void;
   onOpenAccounts: () => void;
   onCreateTable: (requestId: string) => Promise<void>;
@@ -526,11 +556,13 @@ export const TodayPage = ({
   cards,
   onSend,
   onDecide,
+  onRescheduleDraft,
   onOpenGroup,
   onOpenAccounts,
   onCreateTable,
 }: Props) => {
   const { status, data, error, refresh } = today;
+  const [nextView, setNextView] = useState<"list" | "calendar">("list");
   const [draft, setDraft] = useState("");
   const [receipt, setReceipt] = useState<ApprovalReceipt | null>(null);
   const draftVersion = useRef(0);
@@ -729,8 +761,42 @@ export const TodayPage = ({
                 </div>
               )}
             </TodaySection>
-            <TodaySection title="接下来" id="next" count={data.next.length}>
-              {data.next.length === 0 ? (
+            <TodaySection
+              title="接下来"
+              id="next"
+              count={data.next.length}
+              view={nextView}
+              aside={
+                <div className="schedule-view-toggle" role="group" aria-label="排期视图">
+                  <button
+                    type="button"
+                    className="calendar-seg-btn"
+                    data-testid="schedule-view-list"
+                    aria-pressed={nextView === "list"}
+                    onClick={() => setNextView("list")}
+                  >
+                    列表
+                  </button>
+                  <button
+                    type="button"
+                    className="calendar-seg-btn"
+                    data-testid="schedule-view-calendar"
+                    aria-pressed={nextView === "calendar"}
+                    onClick={() => setNextView("calendar")}
+                  >
+                    日历
+                  </button>
+                </div>
+              }
+            >
+              {nextView === "calendar" ? (
+                <ContentCalendar
+                  drafts={collectTodayDrafts(data, cards.content.drafts)}
+                  rescheduling={cards.content.rescheduling}
+                  onReschedule={onRescheduleDraft}
+                  onOpenGroup={onOpenGroup}
+                />
+              ) : data.next.length === 0 ? (
                 <p className="today-empty" data-testid="today-empty">
                   还没有排期
                 </p>

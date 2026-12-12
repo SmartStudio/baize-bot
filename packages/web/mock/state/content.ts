@@ -6,9 +6,11 @@ import {
   ContentPlan,
   DecideDraftRequest,
   Draft,
+  isSchedulableDraftStatus,
   type AccountTier,
   LoginFailure,
   type CreateAccountRequest,
+  type NonSchedulableDraftStatus,
   type OAuthPlatform,
   type Platform,
   type DraftContent,
@@ -89,6 +91,24 @@ const approve = (draft: Draft, content: DraftContent | undefined, decidedAt: str
   const edit = approved.edits.length > draft.edits.length ? approved.edits.at(-1) : undefined;
   if (edit !== undefined) recordApprovedEdit({ draftId: approved.id, ...edit });
   return approved;
+};
+
+const RESCHEDULE_REFUSAL: Record<NonSchedulableDraftStatus, string> = {
+  publishing: "这条草稿正在发布，不能改期",
+  submitting: "这条草稿正在发布，不能改期",
+  unconfirmed: "这条草稿发布结果待核实，不能改期",
+  published: "这条草稿已经发出，不能改期",
+  returned: "这条草稿已退回，不能改期",
+  failed: "这条草稿发布失败，不能改期",
+};
+
+export const rescheduleDraft = (id: string, scheduledAt: string | null): Outcome<Draft> => {
+  const draft = drafts.get(id);
+  if (draft === undefined) return { ok: false, status: 404, error: "没有这条草稿" };
+  if (!isSchedulableDraftStatus(draft.status)) {
+    return { ok: false, status: 409, error: RESCHEDULE_REFUSAL[draft.status] };
+  }
+  return { ok: true, value: write(Draft.parse({ ...draft, scheduledAt })) };
 };
 
 export const decideDraft = (id: string, decision: z.infer<typeof DecideDraftRequest>): Outcome<Draft> => {

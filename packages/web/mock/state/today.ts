@@ -10,6 +10,8 @@ import {
   Draft,
   DraftId,
   type DraftContent,
+  type DraftStatus,
+  type Platform,
   GroupId,
   Publication,
   PublicationId,
@@ -551,11 +553,12 @@ const seedPerformance = (): void => {
 };
 
 const seeded = (id: string): boolean => id.includes("_today_") || id.includes("_perf_");
+const calendarSeededIds = new Set<string>();
 
 const removeTodayData = (): void => {
   for (const store of [approvals, drafts, plans, accounts, publications]) {
     for (const id of store.keys()) {
-      if (seeded(id)) store.delete(id);
+      if (seeded(id) || calendarSeededIds.has(id)) store.delete(id);
     }
   }
   for (const [groupId, list] of messagesByGroupId) {
@@ -563,12 +566,13 @@ const removeTodayData = (): void => {
       groupId,
       list.filter(
         ({ body }) =>
-          !(body.kind === "draft" && seeded(body.draftId)) &&
-          !(body.kind === "plan" && seeded(body.planId)) &&
+          !(body.kind === "draft" && (seeded(body.draftId) || calendarSeededIds.has(body.draftId))) &&
+          !(body.kind === "plan" && (seeded(body.planId) || calendarSeededIds.has(body.planId))) &&
           !(body.kind === "approval" && seeded(body.approvalId)),
       ),
     );
   }
+  calendarSeededIds.clear();
   pendingSince.clear();
 };
 
@@ -904,4 +908,83 @@ export const seedScopeCard = (): { account: Account; draft: Draft } => {
   drafts.set(draft.id, draft);
   appendMessage(draft.groupId, { kind: "draft", draftId: draft.id });
   return { account, draft };
+};
+
+export type CalendarSeedDraftInput = {
+  readonly id: string;
+  readonly platform: Platform;
+  readonly title: string;
+  readonly text: string;
+  readonly status: DraftStatus;
+  readonly scheduledAt: string | null;
+};
+
+export const seedCalendarDrafts = (input: {
+  readonly groupId?: string | undefined;
+  readonly planTitle?: string | undefined;
+  readonly clearExisting?: boolean | undefined;
+  readonly drafts: readonly CalendarSeedDraftInput[];
+}): { readonly drafts: Draft[]; readonly plan: ContentPlan | null } => {
+  if (input.clearExisting === true) removeTodayData();
+  const groupId = input.groupId ?? "grp_assistant";
+  const group = groups.get(groupId);
+  const botId = group?.botIds[0] ?? "bot_assistant";
+  const planId = input.planTitle === undefined ? null : `plan_today_cal_${nextSuffix()}`;
+  const seededAccounts = new Map<Platform, Account>();
+  for (const platform of ["x", "xiaohongshu", "github"] as const) {
+    const existing = [...accounts.values()].find((item) => item.platform === platform && item.login === "valid");
+    if (existing !== undefined) {
+      seededAccounts.set(platform, existing);
+    } else {
+      const created = accountOf(
+        `acc_today_cal_${platform}_${nextSuffix()}`,
+        platform,
+        `cal_${platform}`,
+        "confirm_publish",
+        {
+          computerId: platform === "xiaohongshu" ? "cmp_local" : "cmp_remote",
+          login: "valid",
+        },
+      );
+      accounts.set(created.id, created);
+      calendarSeededIds.add(created.id);
+      seededAccounts.set(platform, created);
+    }
+  }
+  const createdDrafts: Draft[] = [];
+  for (const item of input.drafts) {
+    const account = seededAccounts.get(item.platform);
+    if (account === undefined) continue;
+    const draft = draftOf({
+      id: item.id,
+      groupId,
+      botId,
+      planId,
+      accountId: account.id,
+      platform: item.platform,
+      title: item.title,
+      text: item.text,
+      status: item.status,
+      scheduledAt: item.scheduledAt,
+    });
+    calendarSeededIds.add(draft.id);
+    if (draft.status === "pending" && planId === null) putPending(draft, new Date().toISOString());
+    else drafts.set(draft.id, draft);
+    createdDrafts.push(draft);
+  }
+  let createdPlan: ContentPlan | null = null;
+  if (planId !== null && input.planTitle !== undefined && createdDrafts.length > 0) {
+    createdPlan = planOf({
+      id: planId,
+      groupId,
+      botId,
+      title: input.planTitle,
+      status: createdDrafts.every((item) => item.status === "approved") ? "approved" : "pending",
+      draftIds: createdDrafts.map((item) => item.id),
+    });
+    calendarSeededIds.add(createdPlan.id);
+    if (createdPlan.status === "pending") putPending(createdPlan, new Date().toISOString());
+    else plans.set(createdPlan.id, createdPlan);
+  }
+  return { drafts: createdDrafts, plan: createdPlan };
 };

@@ -133,6 +133,7 @@ export type ContentBook = {
   // 用户在电脑页上点开的终端。点下去时会话还没报上来，先记号等 live_session；会话出现过又没了才清，openedAt 同上一个钟。
   // 从没报上来就收到 live_closed 是电脑拒开了，记成 refused 留给那台电脑的行说一句，再点一次就换掉。
   terminal: TerminalRecord | null;
+  rescheduling: Partial<Record<DraftId, true>>;
   stamps: Stamps;
 };
 
@@ -279,6 +280,8 @@ export type Action =
   | { type: "settings_set"; settings: Settings }
   | { type: "usage_loaded"; usage: UsageResponse }
   | { type: "content_loaded"; drafts: Draft[]; plans: ContentPlan[]; seq: Seq }
+  | { type: "draft_reschedule_started"; draftId: DraftId }
+  | { type: "draft_reschedule_finished"; draftId: DraftId }
   | { type: "accounts_loaded"; accounts: Account[]; computers: Computer[]; seq: Seq }
   | { type: "account_upserted"; account: Account; seq: Seq }
   | { type: "account_removed"; accountId: AccountId; seq: Seq }

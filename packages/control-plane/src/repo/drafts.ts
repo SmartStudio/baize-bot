@@ -5,7 +5,9 @@ import {
   ComputerId,
   PUBLISH_ATTEMPT_MS,
   Publication,
+  SCHEDULABLE_DRAFT_STATUSES,
   UserId,
+  isSchedulableDraftStatus,
   type Account,
   type AccountScope,
   type BotId,
@@ -21,6 +23,7 @@ import {
   type DraftStatus,
   type GroupId,
   type Message,
+  type NonSchedulableDraftStatus,
   type Platform,
   type PublishFailureReason,
   type PublishVia,
@@ -344,6 +347,48 @@ export async function decideDraft(
     if (row === undefined) return { kind: "already_decided" };
     const brand = await recordApprovedEdit(tx, ownerId, draftId, approved.edit);
     return { kind: "ok", value: { draft: toDraft(row), brand } };
+  });
+}
+
+export type RescheduleDraftResult =
+  | { readonly kind: "ok"; readonly draft: Draft }
+  | { readonly kind: "not_found" }
+  | { readonly kind: "not_schedulable"; readonly status: NonSchedulableDraftStatus };
+
+/**
+ * 只改定时时刻，不动正文、内容哈希、批准指纹和审批状态。
+ * 事务内 FOR UPDATE 行锁与 claimDueDrafts / decideDraft / editDraft 串行，防止抢发或退回后仍改期。
+ */
+export async function rescheduleDraft(
+  db: Db,
+  ownerId: UserId,
+  draftId: DraftId,
+  scheduledAt: string | null,
+): Promise<RescheduleDraftResult> {
+  return db.transaction(async (tx) => {
+    const [current] = await tx
+      .select()
+      .from(drafts)
+      .where(and(eq(drafts.id, draftId), eq(drafts.ownerId, ownerId)))
+      .limit(1)
+      .for("update");
+    if (current === undefined) return { kind: "not_found" };
+    if (!isSchedulableDraftStatus(current.status)) {
+      return { kind: "not_schedulable", status: current.status };
+    }
+    const [row] = await tx
+      .update(drafts)
+      .set({ scheduledAt: scheduledAt === null ? null : new Date(scheduledAt) })
+      .where(
+        and(
+          eq(drafts.id, draftId),
+          eq(drafts.ownerId, ownerId),
+          inArray(drafts.status, [...SCHEDULABLE_DRAFT_STATUSES]),
+        ),
+      )
+      .returning();
+    if (row === undefined) return { kind: "not_found" };
+    return { kind: "ok", draft: toDraft(row) };
   });
 }
 

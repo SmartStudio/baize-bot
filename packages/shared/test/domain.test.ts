@@ -15,6 +15,7 @@ import {
   DecideSkillOfferRequest,
   DownlinkFrame,
   Draft,
+  DraftStatus,
   Group,
   GroupId,
   Handoff,
@@ -24,8 +25,11 @@ import {
   MetricSources,
   ProjectGoal,
   ProjectOfferPlatform,
+  RescheduleDraftRequest,
+  RescheduleDraftResponse,
   Routine,
   RoutineRun,
+  SCHEDULABLE_DRAFT_STATUSES,
   ServerPush,
   Skill,
   SkillChange,
@@ -38,6 +42,7 @@ import {
   UpdateRoutineRequest,
   UpdateTaskRequest,
   isValidTimeZone,
+  isSchedulableDraftStatus,
   landReported,
   resolveTimeZone,
   toolViewText,
@@ -1032,5 +1037,44 @@ describe("插件连接的状态", () => {
     );
     expect(ToolConnection.safeParse(connection).success, "不带状态的连接不是完整的").toBe(false);
     expect(ToolConnection.safeParse({ ...connection, status: "pending" }).success).toBe(false);
+  });
+});
+
+describe("草稿改期契约", () => {
+  it("只有 pending 和 approved 状态的草稿允许改期", () => {
+    expect(SCHEDULABLE_DRAFT_STATUSES).toEqual(["pending", "approved"]);
+    for (const status of DraftStatus.options) {
+      const expected = status === "pending" || status === "approved";
+      expect(isSchedulableDraftStatus(status), status).toBe(expected);
+    }
+  });
+
+  it("RescheduleDraftRequest 严格校验时间格式并允许 null 取消定时", () => {
+    expect(RescheduleDraftRequest.safeParse({ scheduledAt: "2026-10-01T12:00:00.000Z" }).success).toBe(true);
+    expect(RescheduleDraftRequest.safeParse({ scheduledAt: null }).success).toBe(true);
+    expect(RescheduleDraftRequest.safeParse({}).success).toBe(false);
+    expect(RescheduleDraftRequest.safeParse({ scheduledAt: "" }).success).toBe(false);
+    expect(RescheduleDraftRequest.safeParse({ scheduledAt: "not-a-date" }).success).toBe(false);
+    expect(RescheduleDraftRequest.safeParse({ scheduledAt: "2026-10-01T12:00:00+08:00" }).success).toBe(false);
+    expect(RescheduleDraftRequest.safeParse({ scheduledAt: null, status: "approved" }).success).toBe(false);
+  });
+
+  it("RescheduleDraftResponse 解析返回草稿", () => {
+    const draft = Draft.parse({
+      id: "d1",
+      groupId: "g1",
+      botId: "b1",
+      planId: null,
+      accountId: "a1",
+      platform: "x",
+      content: { kind: "post", title: "预告", text: "明天发布", images: [], github: null },
+      scheduledAt: "2026-10-01T12:00:00.000Z",
+      status: "approved",
+      edits: [],
+      failure: null,
+      createdAt: now,
+      decidedAt: now,
+    });
+    expect(RescheduleDraftResponse.parse({ draft }).draft.scheduledAt).toBe("2026-10-01T12:00:00.000Z");
   });
 });
