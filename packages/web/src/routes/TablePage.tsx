@@ -15,6 +15,7 @@ type Props = {
   /** 牌桌项目的名字。侧栏里还没认出这个群时是 null，页头只写「牌桌」。 */
   title: string | null;
   table: PokerTableView | null;
+  liveOpen?: boolean;
 };
 
 // 控制面在一手打到一半或从没开打时散场回 409，页头的散场按同样的条件先灰掉，说清为什么。
@@ -84,7 +85,7 @@ const NoHand = ({ groupId }: { groupId: GroupId }) => {
 };
 
 // 牌桌页在这里接线：Felt、ActionBar 归单元 11，TableLog、HostHint、HandEnd 归单元 12。
-export const TablePage = ({ groupId, title, table }: Props) => {
+export const TablePage = ({ groupId, title, table, liveOpen = false }: Props) => {
   const { load, reload } = usePokerTableLoad(groupId);
 
   return (
@@ -109,7 +110,7 @@ export const TablePage = ({ groupId, title, table }: Props) => {
         <HandEnd table={table} />
       </div>
       <aside className="table-side">
-        <TableLog table={table} />
+        <TableLog table={table} liveOpen={liveOpen} />
         <HostHint table={table} />
       </aside>
     </main>

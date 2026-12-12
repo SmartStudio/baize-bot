@@ -1,4 +1,4 @@
-import { LiveFromViewer } from "@baize/shared";
+import { LiveFromViewer, PokerTableResponse } from "@baize/shared";
 import { z } from "zod";
 import { expect, login, openSeededBot, test, type APIRequestContext, type Page } from "./fixtures";
 
@@ -236,4 +236,241 @@ test("画面接管开着时从 ⌘K 选中消息跳转：换到底层群并高�
   await expect(page.getByTestId("live-keys"), "焦点回到画面而不是抢进聊天框").toBeFocused();
   await page.keyboard.type("z");
   await expect.poll(() => typedSent(request, liveId)).toEqual(["z"]);
+});
+
+test("深层历史消息（> 500 条）命中后可一次定位并高亮，并支持回到最新消息", async ({ page }) => {
+  const deepTarget = "深层老历史暗号_DEEP_560";
+  const baseTime = Date.now() - 600 * 60_000;
+  expect(
+    (
+      await page.request.post("/api/test/messages", {
+        data: {
+          groupId: "grp_sales",
+          text: deepTarget,
+          createdAt: new Date(baseTime).toISOString(),
+          silent: true,
+        },
+      })
+    ).status(),
+  ).toBe(204);
+
+  for (let start = 1; start <= 560; start += 40) {
+    const end = Math.min(560, start + 39);
+    const batch = Array.from({ length: end - start + 1 }, (_, offset) => {
+      const n = start + offset;
+      return page.request.post("/api/test/messages", {
+        data: {
+          groupId: "grp_sales",
+          text: `普通深层消息 #${n}`,
+          createdAt: new Date(baseTime + n * 60_000).toISOString(),
+          silent: true,
+          ...(n % 2 === 0 ? { botId: "bot_sales" } : {}),
+        },
+      });
+    });
+    const replies = await Promise.all(batch);
+    for (const reply of replies) expect(reply.status()).toBe(204);
+  }
+
+  let historyRequests = 0;
+  page.on("request", (request) => {
+    if (request.method() === "GET" && request.url().includes("/api/groups/grp_sales/messages")) {
+      historyRequests += 1;
+    }
+  });
+
+  await login(page);
+  await openSwitch(page);
+  await page.getByTestId("quick-switch-input").fill("DEEP_560");
+  const hit = page.getByTestId("quick-switch-message").first();
+  await expect(hit).toContainText(deepTarget);
+  await hit.click();
+
+  await expect(page.getByTestId("quick-switch")).toHaveCount(0);
+  await expect(page).toHaveURL(/\/g\/grp_sales/);
+  const target = page.getByTestId("message-list").locator('[data-testid="message"][data-highlighted="true"]');
+  await expect(target, "深层老消息被精准定位并高亮").toContainText(deepTarget);
+  await expect(target, "深层老消息进入视口").toBeInViewport();
+  expect(historyRequests, "使用 around 锚定只需一次定位请求而非逐页盲翻").toBeLessThanOrEqual(4);
+
+  const distanceToBottom = await page
+    .getByTestId("message-list")
+    .evaluate((list) => list.scrollHeight - list.scrollTop - list.clientHeight);
+  expect(distanceToBottom).toBeGreaterThan(200);
+
+  await expect(page.getByTestId("jump-to-latest")).toBeVisible();
+  await page.getByTestId("jump-to-latest-button").click();
+  await expect(page.getByTestId("jump-to-latest")).toHaveCount(0);
+  await expect(page.getByTestId("message-list").getByText("普通深层消息 #560", { exact: true })).toBeInViewport();
+});
+
+test("深层消息定位失败会显示明确提示与重试，目标不存在时给出不可见说明", async ({ page }) => {
+  const targetText = "定位失败重试验收暗号_RETRY";
+  const baseTime = Date.now() - 80 * 60_000;
+  expect(
+    (
+      await page.request.post("/api/test/messages", {
+        data: {
+          groupId: "grp_sales",
+          text: targetText,
+          createdAt: new Date(baseTime).toISOString(),
+          silent: true,
+        },
+      })
+    ).status(),
+  ).toBe(204);
+  for (let start = 1; start <= 60; start += 30) {
+    const end = Math.min(60, start + 29);
+    const replies = await Promise.all(
+      Array.from({ length: end - start + 1 }, (_, offset) => {
+        const n = start + offset;
+        return page.request.post("/api/test/messages", {
+          data: {
+            groupId: "grp_sales",
+            text: `前置填充 #${n}`,
+            createdAt: new Date(baseTime + n * 60_000).toISOString(),
+            silent: true,
+          },
+        });
+      }),
+    );
+    for (const reply of replies) expect(reply.status()).toBe(204);
+  }
+
+  let mode: "fail_once" | "missing" | "pass" = "fail_once";
+  await page.route("**/api/groups/grp_sales/messages*", async (route) => {
+    const url = new URL(route.request().url());
+    if (!url.searchParams.has("around")) {
+      await route.continue();
+      return;
+    }
+    if (mode === "fail_once") {
+      mode = "pass";
+      await route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "模拟失败" }),
+      });
+      return;
+    }
+    if (mode === "missing") {
+      await route.fulfill({
+        status: 404,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "没有这条消息" }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+
+  await login(page);
+  await openSwitch(page);
+  await page.getByTestId("quick-switch-input").fill("RETRY");
+  const hit = page.getByTestId("quick-switch-message").first();
+  await expect(hit).toContainText(targetText);
+  await hit.click();
+
+  const notice = page.getByTestId("jump-notice");
+  await expect(notice).toBeVisible();
+  await expect(notice).toContainText("没能定位到这条消息");
+  await page.getByTestId("jump-retry").click();
+  await expect(page.getByTestId("jump-notice")).toHaveCount(0);
+  await expect(
+    page.getByTestId("message-list").locator('[data-testid="message"][data-highlighted="true"]'),
+  ).toContainText(targetText);
+
+  // 目标不存在 / 不可见（404）给出明确提示，不再静默消失
+  await page.getByTestId("jump-to-latest-button").click();
+  mode = "missing";
+  await openSwitch(page);
+  await page.getByTestId("quick-switch-input").fill("RETRY");
+  await expect(page.getByTestId("quick-switch-message").first()).toContainText(targetText);
+  await page.getByTestId("quick-switch-message").first().click();
+
+  await expect(page.getByTestId("jump-notice")).toBeVisible();
+  await expect(page.getByTestId("jump-notice")).toContainText("这条消息已不存在或不可见");
+});
+
+test("牌桌公开消息可通过 ⌘K 搜出并跳进牌桌日志高亮定位，且不被实时消息拽回底部", async ({ page }) => {
+  await login(page);
+  expect((await page.request.post("/api/poker/test/delay", { data: { ms: null } })).status()).toBe(200);
+  const createdRes = await page.request.post("/api/poker/tables", { data: { requestId: "e2e-poker-search" } });
+  expect(createdRes.status()).toBe(201);
+  const table = PokerTableResponse.parse(await createdRes.json()).table;
+  expect((await page.request.post(`/api/poker/tables/${table.groupId}/hands`, { data: {} })).ok()).toBe(true);
+
+  const baseTime = Date.now() + 1_000;
+  for (let start = 1; start <= 60; start += 30) {
+    const end = Math.min(60, start + 29);
+    const replies = await Promise.all(
+      Array.from({ length: end - start + 1 }, (_, offset) => {
+        const n = start + offset;
+        return page.request.post("/api/test/messages", {
+          data: {
+            groupId: table.groupId,
+            botId: table.host.botId,
+            text: `牌桌后续实况 #${n}`,
+            createdAt: new Date(baseTime + n * 1_000).toISOString(),
+            silent: true,
+          },
+        });
+      }),
+    );
+    for (const reply of replies) expect(reply.status()).toBe(204);
+  }
+
+  await page.reload();
+  await expect(page.getByTestId("main-window")).toBeVisible();
+  await openSwitch(page);
+  await page.getByTestId("quick-switch-input").fill("新一手");
+  const hit = page.getByTestId("quick-switch-message").first();
+  await expect(hit).toBeVisible();
+  await expect(hit).toContainText("新一手");
+  await expect(hit).toContainText("老白");
+  await expect(hit).toContainText("周末德州");
+  await hit.click();
+
+  await expect(page.getByTestId("quick-switch")).toHaveCount(0);
+  await expect(page).toHaveURL(new RegExp(`/t/${table.groupId}`));
+  await expect(page.getByTestId("table-log")).toBeVisible();
+
+  const highlightedLine = page.locator('[data-testid="table-log-line"][data-highlighted="true"]');
+  await expect(highlightedLine, "牌桌日志应定位并高亮命中的公开消息").toContainText("新一手");
+
+  const scroller = page.getByTestId("table-log-lines");
+  const insideLogBox = await highlightedLine.evaluate((el) => {
+    const parent = el.closest('[data-testid="table-log-lines"]');
+    if (parent === null) return false;
+    const p = parent.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    return r.top >= p.top - 1 && r.bottom <= p.bottom + 1;
+  });
+  expect(insideLogBox, "高亮的牌桌日志行应滚动进入 .table-log-lines 可视范围").toBe(true);
+
+  const initialDistance = await scroller.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+  expect(initialDistance, "定位到历史消息时不应留在底部").toBeGreaterThan(50);
+
+  // 再推一条新公开消息，牌桌日志不得被自动滚回底部
+  expect(
+    (
+      await page.request.post("/api/test/messages", {
+        data: {
+          groupId: table.groupId,
+          botId: table.host.botId,
+          text: "新推的一句实时牌局播报",
+          createdAt: new Date(baseTime + 70_000).toISOString(),
+        },
+      })
+    ).status(),
+  ).toBe(204);
+  await page.waitForTimeout(250);
+
+  const afterPushDistance = await scroller.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+  expect(afterPushDistance, "收到实时消息后仍停在被定位的历史消息，不被拉到底部").toBeGreaterThan(50);
+  await expect(highlightedLine).toContainText("新一手");
+
+  await page.getByTestId("table-log-latest").click();
+  await expect(page.getByTestId("table-log-latest")).toHaveCount(0);
+  await expect(scroller).toContainText("新推的一句实时牌局播报");
 });

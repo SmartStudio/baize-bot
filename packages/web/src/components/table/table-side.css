@@ -22,6 +22,33 @@
   font: var(--type-ui);
 }
 
+.table-log-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.table-log-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  font: var(--type-caption);
+}
+
+.table-log-notice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: center;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-sm);
+  color: var(--danger);
+  font: var(--type-caption);
+}
+
 /* 高度是定的：话再多也只在这里面滚，下面的按钮位置不动。 */
 .table-log-lines {
   display: flex;
@@ -37,8 +64,15 @@
   display: flex;
   gap: var(--space-4);
   align-items: flex-start;
+  border-radius: var(--radius-sm);
   font: var(--type-caption);
   line-height: 1.45;
+}
+
+.table-log-line.is-highlighted {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  background: var(--accent-soft);
 }
 
 .table-log-name {

@@ -16,7 +16,7 @@ import {
   type UserId,
   type Viewer,
 } from "@baize/shared";
-import { and, asc, desc, eq, inArray, isNull, lt, max, ne, notExists, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, lt, lte, max, ne, notExists, notInArray, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { Db } from "../db/client.js";
 import { bots, groupMembers, groups, messages, runs, tasks } from "../db/schema.js";
@@ -27,7 +27,7 @@ import { toMessage } from "./rows.js";
 export const DEFAULT_MESSAGE_LIMIT = 50;
 export const MAX_MESSAGE_LIMIT = 200;
 
-export type MessagePage = { readonly messages: Message[]; readonly hasMore: boolean };
+export type MessagePage = { readonly messages: Message[]; readonly hasMore: boolean; readonly hasNewer?: boolean };
 
 /** `db.transaction` 回调里那个句柄。写一条消息在事务内外是同一件事，收哪个由调用方定。 */
 export type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
@@ -53,19 +53,81 @@ export async function listMessages(
   db: Db,
   groupId: string,
   viewer: Viewer,
-  options: { readonly before?: MessageId | undefined; readonly limit?: number | undefined },
+  options: {
+    readonly before?: MessageId | undefined;
+    readonly after?: MessageId | undefined;
+    readonly around?: MessageId | undefined;
+    readonly limit?: number | undefined;
+  },
 ): Promise<ListMessagesResult> {
   const limit = Math.min(options.limit ?? DEFAULT_MESSAGE_LIMIT, MAX_MESSAGE_LIMIT);
 
-  let beforeSeq: number | null = null;
-  if (options.before !== undefined) {
+  async function cursorSeqOf(cursorId: MessageId): Promise<number | null> {
     const [cursor] = await db
       .select({ seq: messages.seq })
       .from(messages)
-      .where(and(eq(messages.id, options.before), eq(messages.groupId, groupId), messageVisibleTo(viewer)))
+      .where(and(eq(messages.id, cursorId), eq(messages.groupId, groupId), messageVisibleTo(viewer)))
       .limit(1);
-    if (cursor === undefined) return { kind: "unknown_cursor" };
-    beforeSeq = cursor.seq;
+    return cursor?.seq ?? null;
+  }
+
+  if (options.around !== undefined) {
+    const cursorSeq = await cursorSeqOf(options.around);
+    if (cursorSeq === null) return { kind: "unknown_cursor" };
+    const olderLimit = Math.max(1, Math.ceil(limit / 2));
+    const olderRows = await db
+      .select()
+      .from(messages)
+      .where(and(eq(messages.groupId, groupId), lte(messages.seq, cursorSeq), messageVisibleTo(viewer)))
+      .orderBy(desc(messages.seq))
+      .limit(olderLimit + 1);
+    const hasMore = olderRows.length > olderLimit;
+    const olderSlice = olderRows.slice(0, olderLimit).toReversed();
+
+    const newerLimit = Math.max(0, limit - olderSlice.length);
+    const newerRows = await db
+      .select()
+      .from(messages)
+      .where(and(eq(messages.groupId, groupId), gt(messages.seq, cursorSeq), messageVisibleTo(viewer)))
+      .orderBy(asc(messages.seq))
+      .limit(newerLimit + 1);
+    const hasNewer = newerRows.length > newerLimit;
+    const newerSlice = newerRows.slice(0, newerLimit);
+
+    return {
+      kind: "ok",
+      page: {
+        messages: [...olderSlice, ...newerSlice].map(toMessage),
+        hasMore,
+        hasNewer,
+      },
+    };
+  }
+
+  if (options.after !== undefined) {
+    const cursorSeq = await cursorSeqOf(options.after);
+    if (cursorSeq === null) return { kind: "unknown_cursor" };
+    const rows = await db
+      .select()
+      .from(messages)
+      .where(and(eq(messages.groupId, groupId), gt(messages.seq, cursorSeq), messageVisibleTo(viewer)))
+      .orderBy(asc(messages.seq))
+      .limit(limit + 1);
+    const hasNewer = rows.length > limit;
+    return {
+      kind: "ok",
+      page: {
+        messages: rows.slice(0, limit).map(toMessage),
+        hasMore: true,
+        hasNewer,
+      },
+    };
+  }
+
+  let beforeSeq: number | null = null;
+  if (options.before !== undefined) {
+    beforeSeq = await cursorSeqOf(options.before);
+    if (beforeSeq === null) return { kind: "unknown_cursor" };
   }
 
   const where =

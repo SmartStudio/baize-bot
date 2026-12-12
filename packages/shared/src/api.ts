@@ -206,6 +206,7 @@ export type ReportMetricRequest = z.infer<typeof ReportMetricRequest>;
 export const MessageListResponse = z.object({
   messages: z.array(Message),
   hasMore: z.boolean(),
+  hasNewer: z.boolean().optional(),
   approvals: z.array(Approval),
   handoffs: z.array(Handoff),
   drafts: z.array(Draft),

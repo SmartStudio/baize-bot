@@ -76,6 +76,20 @@ export { memberIdsOf } from "./types.js";
 export type { AppState, Conversation, GroupTurn, LoginPhase } from "./types.js";
 import type { LoginPhase } from "./types.js";
 
+export type MessageWindow = {
+  readonly messages: Message[];
+  readonly hasMore: boolean;
+  readonly hasNewer: boolean;
+};
+
+export type MessageWindowOptions = {
+  readonly before?: MessageId;
+  readonly after?: MessageId;
+  readonly around?: MessageId;
+  readonly limit?: number;
+  readonly signal?: AbortSignal;
+};
+
 export type RemotePairing = { computerId: ComputerId; token: string };
 
 export type AppActions = {
@@ -100,6 +114,7 @@ export type AppActions = {
   loadMessages: (groupId: GroupId, after: Seq) => Promise<void>;
   // 从 before 那条往上再拉一页。同一个群同时只有一趟，失败记在 older 桶上由界面给重试。
   loadOlderMessages: (groupId: GroupId, before: MessageId) => Promise<void>;
+  loadMessagesWindow: (groupId: GroupId, options: MessageWindowOptions) => Promise<MessageWindow | undefined>;
   // 单拉一条消息，补流式 delta 漏掉的那几版。after 是最近一次发现漏档的号。
   loadMessage: (messageId: MessageId, after: Seq) => Promise<void>;
   searchMessages: (
@@ -549,7 +564,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           const { put } = scope;
           const { messages, hasMore, approvals, handoffs, drafts, plans, publications } = await scope.api.messages(
             groupId,
-            before,
+            { before },
           );
           put({ type: "content_loaded", drafts, plans, seq });
           put({ type: "publications_loaded", publications });
@@ -558,6 +573,18 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           put({ type: "handoffs_loaded", handoffs });
         }),
       ),
+      loadMessagesWindow: signedIn(async ({ api, put }, groupId: GroupId, options: MessageWindowOptions) => {
+        const seq = nextSeq();
+        const { messages, hasMore, hasNewer, approvals, handoffs, drafts, plans, publications } = await api.messages(
+          groupId,
+          options,
+        );
+        put({ type: "content_loaded", drafts, plans, seq });
+        put({ type: "publications_loaded", publications });
+        put({ type: "approvals_loaded", approvals });
+        put({ type: "handoffs_loaded", handoffs });
+        return { messages, hasMore, hasNewer: hasNewer ?? false };
+      }),
       loadMessage: signedIn((scope, messageId: MessageId, after: Seq) =>
         loadMessageGap(loadBucket, scope, messageId, after),
       ),

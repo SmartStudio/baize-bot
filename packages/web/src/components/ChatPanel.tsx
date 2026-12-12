@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowDown, SendHorizontal, Sparkles, Users } from "lucide-react";
+import { ArrowDown, SendHorizontal, Sparkles, TriangleAlert, Users, X } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 import type { Bot, BotId, ChecklistItem, GroupId, Message, MessageId, Skill } from "@baize/shared";
 import {
@@ -19,8 +19,8 @@ import { BotHeader } from "./BotHeader.js";
 import { TeamComputerNotes, TeamComputers, type ComputerChoicesView } from "./ComputerPicker.js";
 import { TaskCard } from "./TaskCard.js";
 import { memberIdsOf, type Conversation, type GroupTurn } from "../state/app.js";
+import { useMessageJump, type MessageWindowLoader } from "./useMessageJump.js";
 import { prefillOf } from "./routines/prefill.js";
-import { messageJumpOf } from "./messageJump.js";
 import { getDraftVersion, setDraft, useComposerDraft } from "../state/composer-drafts.js";
 import { ComposerTextarea } from "./ComposerTextarea.js";
 import { useFailureToast } from "./Toasts.js";
@@ -38,6 +38,7 @@ type Props = {
   edge: MessageEdge | undefined;
   older: LoadStatus;
   onLoadOlder: (groupId: GroupId, before: MessageId) => Promise<void>;
+  onLoadWindow: MessageWindowLoader;
   lookup: BotLookup;
   approvals: ApprovalTable;
   handoffs: HandoffTable;
@@ -166,6 +167,7 @@ export const ChatPanel = ({
   edge,
   older,
   onLoadOlder,
+  onLoadWindow,
   lookup,
   approvals,
   handoffs,
@@ -241,7 +243,40 @@ export const ChatPanel = ({
           (message) => message.body.kind === "bot" && message.body.botId === bot.id && message.body.streaming,
         ),
     });
-  const turns = turnsOf(messages);
+  const location = useLocation();
+  const navigate = useNavigate();
+  const focusComposerAfterJump = useCallback(() => {
+    if (!liveOpen) {
+      const active = document.activeElement;
+      if (active === null || active === document.body || active.closest(".composer") === null) {
+        input.current?.focus({ preventScroll: true });
+      }
+    }
+  }, [liveOpen]);
+  const {
+    activePending,
+    activeSlice,
+    activeNotice,
+    highlightedId,
+    isLocating,
+    displayedMessages,
+    loadSliceOlder,
+    loadSliceNewer,
+    exitAnchored,
+    retryJump,
+    dismissNotice,
+    markLocated,
+  } = useMessageJump({
+    groupId,
+    liveMessages: messages,
+    history,
+    edge,
+    onRetryHistory,
+    onLoadWindow,
+    onAfterNavigate: focusComposerAfterJump,
+  });
+
+  const turns = turnsOf(displayedMessages);
 
   const anchor = useRef<Anchor | null>(null);
   const [expanded, setExpanded] = useState<{ groupId: GroupId; ids: ReadonlySet<MessageId> }>({
@@ -259,73 +294,32 @@ export const ChatPanel = ({
       }
       return { groupId: current.groupId, ids: next };
     });
-  const oldest = edge?.oldest ?? null;
-  const canLoadOlder = edge?.hasMore === true && older === "idle" && oldest !== null;
-  const loadOlder = () => {
-    if (oldest !== null) void onLoadOlder(groupId, oldest);
-  };
-
-  const location = useLocation();
-  const navigate = useNavigate();
-  const jumpTargetId = messageJumpOf(location.state);
-  const [seenJumpKey, setSeenJumpKey] = useState<string | null>(null);
-  const [pendingJump, setPendingJump] = useState<{
-    key: string;
-    groupId: GroupId;
-    messageId: MessageId;
-  } | null>(null);
-  const [highlighted, setHighlighted] = useState<{ groupId: GroupId; messageId: MessageId } | null>(null);
-  const highlightedId = highlighted?.groupId === groupId ? highlighted.messageId : null;
-  const prevGroupRef = useRef<GroupId | null>(null);
-  const jumpPagesRef = useRef<{ key: string; count: number }>({ key: "", count: 0 });
-  const jumpExhausted =
-    pendingJump !== null &&
-    pendingJump.groupId === groupId &&
-    history !== "loading" &&
-    edge !== undefined &&
-    !messages.some((m) => m.id === pendingJump.messageId) &&
-    (history === "failed" || !edge.hasMore || older === "failed" || oldest === null);
-  if (jumpTargetId !== null && location.key !== seenJumpKey) {
-    setSeenJumpKey(location.key);
-    setPendingJump({ key: location.key, groupId, messageId: jumpTargetId });
-    setHighlighted(null);
-  } else if (pendingJump !== null && ((pendingJump.groupId !== groupId && jumpTargetId === null) || jumpExhausted)) {
-    setPendingJump(null);
-  }
-
-  useEffect(() => {
-    if (highlighted === null) return;
-    const timer = setTimeout(() => setHighlighted(null), 3000);
-    return () => clearTimeout(timer);
-  }, [highlighted]);
-
-  useEffect(() => {
-    if (jumpTargetId === null) return;
-    if (!liveOpen) {
-      const active = document.activeElement;
-      if (active === null || active === document.body || active.closest(".composer") === null) {
-        input.current?.focus({ preventScroll: true });
-      }
-    }
-    navigate(location.pathname, { replace: true, state: null });
-  }, [jumpTargetId, liveOpen, location.pathname, navigate]);
-
-  useEffect(() => {
-    if (pendingJump === null || pendingJump.groupId !== groupId) return;
-    if (history === "loading" || edge === undefined) return;
-    if (messages.some((m) => m.id === pendingJump.messageId)) return;
-    if (jumpPagesRef.current.key !== pendingJump.key) {
-      jumpPagesRef.current = { key: pendingJump.key, count: 0 };
-    }
-    if (jumpPagesRef.current.count >= 10) {
-      void Promise.resolve().then(() => setPendingJump((cur) => (cur?.key === pendingJump.key ? null : cur)));
+  const effectiveOldest = activeSlice !== null ? (activeSlice.messages[0]?.id ?? null) : (edge?.oldest ?? null);
+  const effectiveEdge = activeSlice !== null ? { oldest: effectiveOldest, hasMore: activeSlice.hasMore } : edge;
+  const effectiveOlder = activeSlice !== null ? activeSlice.olderStatus : older;
+  const canLoadOlder = effectiveEdge?.hasMore === true && effectiveOlder === "idle" && effectiveOldest !== null;
+  const loadOlder = useCallback(() => {
+    if (activeSlice !== null) {
+      loadSliceOlder();
       return;
     }
-    if (history !== "failed" && edge.hasMore && older === "idle" && oldest !== null) {
-      jumpPagesRef.current = { key: pendingJump.key, count: jumpPagesRef.current.count + 1 };
-      void onLoadOlder(groupId, oldest);
+    const oldestId = edge?.oldest ?? null;
+    if (oldestId !== null) void onLoadOlder(groupId, oldestId);
+  }, [activeSlice, loadSliceOlder, edge?.oldest, onLoadOlder, groupId]);
+
+  const jumpToLatest = () => {
+    anchor.current = null;
+    atBottom.current = true;
+    setShowScroll(false);
+    if (activeSlice === null) {
+      const list = thread.current;
+      if (list !== null) list.scrollTop = list.scrollHeight;
+      return;
     }
-  }, [pendingJump, groupId, history, edge, messages, older, oldest, onLoadOlder]);
+    exitAnchored();
+  };
+
+  const prevGroupRef = useRef<GroupId | null>(null);
 
   // 例行页的「改」和「新建」带着一句话跳过来。读完就把这次跳转的 state 换掉，刷新或后退回来都不再填一遍。
   const prefill = prefillOf(location.state);
@@ -341,20 +335,19 @@ export const ChatPanel = ({
     if (list === null) return;
     const groupChanged = prevGroupRef.current !== groupId;
     prevGroupRef.current = groupId;
-    if (pendingJump !== null && pendingJump.groupId === groupId) {
+    if (activePending !== null) {
       if (groupChanged) atBottom.current = false;
-      const target = list.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(pendingJump.messageId)}"]`);
+      const target = list.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(activePending.messageId)}"]`);
       if (target !== null && target.getClientRects().length > 0) {
         const listRect = list.getBoundingClientRect();
         const targetRect = target.getBoundingClientRect();
         const delta = targetRect.top + targetRect.height / 2 - (listRect.top + listRect.height / 2);
         list.scrollTop = Math.max(0, list.scrollTop + delta);
         const distance = list.scrollHeight - list.scrollTop - list.clientHeight;
-        atBottom.current = distance < 24;
-        setShowScroll(distance > list.clientHeight);
+        atBottom.current = (activeSlice === null || !activeSlice.hasNewer) && distance < 24;
+        setShowScroll(distance > list.clientHeight || (activeSlice?.hasNewer ?? false));
         anchor.current = anchorOf(list);
-        setPendingJump(null);
-        setHighlighted({ groupId, messageId: pendingJump.messageId });
+        markLocated(activePending.messageId);
         return;
       }
       anchor.current = anchorOf(list);
@@ -368,11 +361,11 @@ export const ChatPanel = ({
       return;
     }
     if (anchor.current === null || !scrolledSince(list, anchor.current)) {
-      if (atBottom.current) list.scrollTop = list.scrollHeight;
+      if (atBottom.current && (activeSlice === null || !activeSlice.hasNewer)) list.scrollTop = list.scrollHeight;
       else if (anchor.current !== null) keepInPlace(list, anchor.current);
     }
     anchor.current = anchorOf(list);
-  }, [pendingJump, groupId]);
+  }, [activePending, activeSlice, groupId, markLocated]);
 
   useLayoutEffect(syncThreadPosition);
 
@@ -386,8 +379,8 @@ export const ChatPanel = ({
 
   useEffect(() => {
     const list = thread.current;
-    if (list !== null && canLoadOlder && list.scrollHeight <= list.clientHeight) void onLoadOlder(groupId, oldest);
-  }, [messages, canLoadOlder, onLoadOlder, groupId, oldest]);
+    if (list !== null && canLoadOlder && list.scrollHeight <= list.clientHeight) loadOlder();
+  }, [displayedMessages, canLoadOlder, loadOlder]);
 
   // 群里每来一条消息 conversation 就换一次身份，这个 effect 也就跟着再跑一遍。不记一笔的话，拉取还在
   // 飞的那会儿同一个 Bot 会被问上好几遍。
@@ -437,6 +430,7 @@ export const ChatPanel = ({
     event.preventDefault();
     const text = draft.trim();
     if (text.length === 0) return;
+    if (activeSlice !== null) jumpToLatest();
     setDraft(groupId, "");
     const clearedVersion = getDraftVersion(groupId);
     // 发失败了把字还回去，别让用户重打一遍。
@@ -513,6 +507,26 @@ export const ChatPanel = ({
         />
       ) : null}
       <div className="thread-shell">
+        {activeNotice !== null ? (
+          <div className="jump-notice" data-testid="jump-notice" data-kind={activeNotice.kind} role="alert">
+            <TriangleAlert size={16} aria-hidden="true" />
+            <span>{activeNotice.kind === "missing" ? "这条消息已不存在或不可见。" : "没能定位到这条消息。"}</span>
+            {activeNotice.kind === "failed" ? (
+              <button type="button" className="ghost-button" data-testid="jump-retry" onClick={retryJump}>
+                重试
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="ghost-button jump-dismiss"
+              data-testid="jump-dismiss"
+              aria-label="关闭提示"
+              onClick={dismissNotice}
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          </div>
+        ) : null}
         <div
           className="thread"
           data-testid="message-list"
@@ -521,40 +535,53 @@ export const ChatPanel = ({
             const list = thread.current;
             if (list === null) return;
             const distance = list.scrollHeight - list.scrollTop - list.clientHeight;
-            atBottom.current = distance < 24;
-            setShowScroll(distance > list.clientHeight);
+            atBottom.current = (activeSlice === null || !activeSlice.hasNewer) && distance < 24;
+            setShowScroll(distance > list.clientHeight || (activeSlice?.hasNewer ?? false));
             anchor.current = anchorOf(list);
             if (canLoadOlder && list.scrollTop < LOAD_OLDER_PX) loadOlder();
+            if (
+              activeSlice !== null &&
+              activeSlice.hasNewer &&
+              activeSlice.newerStatus === "idle" &&
+              distance < LOAD_OLDER_PX
+            ) {
+              loadSliceNewer();
+            }
           }}
         >
-          {edge === undefined || messages.length === 0 ? null : older === "loading" ? (
+          {isLocating ? (
+            <p className="history-edge" data-testid="jump-loading">
+              正在定位历史消息…
+            </p>
+          ) : null}
+          {effectiveEdge === undefined || displayedMessages.length === 0 ? null : effectiveOlder === "loading" ? (
             <p className="history-edge" data-testid="older-loading">
               正在加载更早的消息…
             </p>
-          ) : older === "failed" ? (
+          ) : effectiveOlder === "failed" ? (
             <p className="history-edge" role="alert" data-testid="older-failed">
               更早的消息没拉下来。{" "}
               <button type="button" className="ghost-button" data-testid="older-retry" onClick={loadOlder}>
                 重试
               </button>
             </p>
-          ) : edge.hasMore ? null : (
+          ) : effectiveEdge.hasMore ? null : (
             <p className="history-edge" data-testid="history-start">
               已经是最早的消息了
             </p>
           )}
-          {history === "failed" ? (
+          {history === "failed" && activeSlice === null ? (
             <p className="empty" role="alert" data-testid="history-failed">
               历史消息没拉下来。{" "}
               <button type="button" className="ghost-button" data-testid="history-retry" onClick={onRetryHistory}>
                 重试
               </button>
             </p>
-          ) : messages.length === 0 && edge === undefined ? (
+          ) : displayedMessages.length === 0 && effectiveEdge === undefined ? (
             <p className="empty" data-testid="history-loading">
               正在加载消息…
             </p>
-          ) : messages.length === 0 ? (
+          ) : displayedMessages.length === 0 ? (
             <p className="empty">
               {team ? "群建好了。直接说话大家轮流答，@ 谁就只派给谁。" : "建好了。今天把什么活交出去？"}
             </p>
@@ -587,8 +614,25 @@ export const ChatPanel = ({
               />
             </div>
           ))}
+          {activeSlice !== null && activeSlice.newerStatus === "loading" ? (
+            <p className="history-edge">正在加载较新的消息…</p>
+          ) : activeSlice !== null && activeSlice.newerStatus === "failed" ? (
+            <p className="history-edge" role="alert">
+              较新的消息没拉下来。{" "}
+              <button type="button" className="ghost-button" onClick={loadSliceNewer}>
+                重试
+              </button>
+            </p>
+          ) : null}
         </div>
-        {showScroll ? (
+        {activeSlice !== null ? (
+          <div className="jump-bar" data-testid="jump-to-latest">
+            <span>正在查看历史消息</span>
+            <button type="button" className="ghost-button" data-testid="jump-to-latest-button" onClick={jumpToLatest}>
+              回到最新消息
+            </button>
+          </div>
+        ) : showScroll ? (
           <button
             type="button"
             className="scroll-to-bottom"

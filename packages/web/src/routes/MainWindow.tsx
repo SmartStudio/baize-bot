@@ -475,6 +475,7 @@ export const MainWindow = () => {
             edge={ready.messageEdges[conversation.groupId]}
             older={ready.loads[`older:${conversation.groupId}`] ?? "idle"}
             onLoadOlder={actions.loadOlderMessages}
+            onLoadWindow={actions.loadMessagesWindow}
             lookup={lookup}
             approvals={ready.approvals}
             handoffs={ready.handoffs}
@@ -512,6 +513,7 @@ export const MainWindow = () => {
             groupId={tableOpen}
             title={projectNames[tableOpen] ?? null}
             table={pokerTableOf(ready, tableOpen) ?? null}
+            liveOpen={live !== null}
           />
         ) : projectOpen !== null && pokerTable !== undefined ? (
           <PokerProjectPage
@@ -680,9 +682,10 @@ export const MainWindow = () => {
                 setQuick("none");
                 setOverlay("none");
                 const target = ready.conversations.find((item) => item.groupId === hit.groupId);
-                const isPoker = target?.kind === "team" && target.poker;
+                const isPoker =
+                  (target?.kind === "team" && target.poker) || pokerTableOf(ready, hit.groupId) !== undefined;
                 const path = pathOf({ kind: isPoker ? "table" : "group", groupId: hit.groupId });
-                navigate(path, isPoker ? undefined : { state: messageJumpState(hit.messageId) });
+                navigate(path, { state: messageJumpState(hit.messageId) });
               }}
               onClose={() => setQuick("none")}
             />

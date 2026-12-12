@@ -6,6 +6,7 @@ import {
   MessageId,
   MessageResponse,
   MessageSearchResponse,
+  PokerTableResponse,
   RunId,
   type MessageBody,
   type Viewer,
@@ -340,5 +341,35 @@ describe("GET /api/messages/search", () => {
     const singleRes = await owner.client.get(`/api/messages/${deletedBotMsg.id}`);
     expect(singleRes.status).toBe(200);
     expect(MessageResponse.parse(await singleRes.json()).message.id).toBe(deletedBotMsg.id);
+  });
+
+  it("牌桌公开消息可被搜出（含发牌开局与老白发言），牌桌内私密 Bot 消息不泄露", async () => {
+    const owner = await setupUser("牌桌搜查员");
+    const tableRes = await owner.client.post("/api/poker/tables", { requestId: newId() });
+    expect(tableRes.status).toBe(201);
+    const { table } = PokerTableResponse.parse(await tableRes.json());
+
+    const handRes = await owner.client.post(`/api/poker/tables/${table.groupId}/hands`, {});
+    expect(handRes.status).toBe(201);
+
+    const hiddenSecret = `牌友私密底牌-${newId()}`;
+    const firstBotSeat = table.seats.find((seat) => seat.kind === "bot" && seat.botId !== null);
+    expect(firstBotSeat?.botId).toBeTruthy();
+    await owner.insert(
+      table.groupId,
+      { kind: "bot", botId: firstBotSeat!.botId!, text: hiddenSecret, streaming: false },
+      { visibleTo: [{ kind: "bot", botId: firstBotSeat!.botId! }] },
+    );
+
+    const publicRes = await owner.client.get(`/api/messages/search?q=${encodeURIComponent("新一手")}`);
+    expect(publicRes.status).toBe(200);
+    const hits = MessageSearchResponse.parse(await publicRes.json()).items;
+    expect(
+      hits.some((hit) => hit.groupId === table.groupId && hit.sender.kind === "bot" && hit.sender.name === "老白"),
+    ).toBe(true);
+
+    const secretRes = await owner.client.get(`/api/messages/search?q=${encodeURIComponent(hiddenSecret)}`);
+    expect(secretRes.status).toBe(200);
+    expect(MessageSearchResponse.parse(await secretRes.json()).items).toEqual([]);
   });
 });

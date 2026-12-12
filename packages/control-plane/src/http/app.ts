@@ -1042,6 +1042,8 @@ export function createApp(deps: AppDeps): Hono<Env> & { closeMcpClients(): Promi
 
     const query = MessageQuery.safeParse({
       before: c.req.query("before"),
+      after: c.req.query("after"),
+      around: c.req.query("around"),
       limit: c.req.query("limit"),
     });
     if (!query.success) return c.json({ error: "查询参数不合法" }, 400);
@@ -1052,6 +1054,8 @@ export function createApp(deps: AppDeps): Hono<Env> & { closeMcpClients(): Promi
       { kind: "user" },
       {
         before: query.data.before,
+        after: query.data.after,
+        around: query.data.around,
         limit: query.data.limit,
       },
     );
@@ -1202,10 +1206,16 @@ function badCron(triggers: readonly CronCheckTrigger[], timezone: string): strin
   return null;
 }
 
-const MessageQuery = z.object({
-  before: MessageId.optional(),
-  limit: z.coerce.number().int().positive().optional(),
-});
+const MessageQuery = z
+  .object({
+    before: MessageId.optional(),
+    after: MessageId.optional(),
+    around: MessageId.optional(),
+    limit: z.coerce.number().int().positive().optional(),
+  })
+  .refine((value) => [value.before, value.after, value.around].filter((cursor) => cursor !== undefined).length <= 1, {
+    message: "before、after 和 around 不能同时使用",
+  });
 
 type ReadResult<T> = { ok: true; value: T } | { ok: false; error: string };
 
