@@ -84,7 +84,8 @@ test("点「等你确认」类通知：回到「今天」页滚到等你确认�
   await stubNotifications(page);
   await loginWithPush(page);
   await expect(page.getByTestId("today-page")).toBeVisible();
-  await expect(page.getByTestId("today-pending"), "窗口矮，等你确认一开始在视口外").not.toBeInViewport();
+  const pendingHeading = page.getByRole("heading", { name: "等你确认", exact: true });
+  await expect(pendingHeading, "窗口矮，待确认标题一开始在视口外").not.toBeInViewport();
   await openBot(page, "小销");
   await expect(page).toHaveURL(/\/g\//);
 
@@ -96,7 +97,7 @@ test("点「等你确认」类通知：回到「今天」页滚到等你确认�
   await page.evaluate(() => window.__notifications?.click(0));
 
   await expect(page, "点通知打开的是「今天」页").toHaveURL(/\/$/);
-  await expect(page.getByTestId("today-pending"), "滚到等你确认那一节").toBeInViewport();
+  await expect(pendingHeading, "滚到等你确认那一节").toBeInViewport();
   expect(await page.evaluate(() => window.__notifications?.closed), "点过的通知收起来").toBe(1);
   await expect(page, "点了通知就是看过了").toHaveTitle("白泽 Bot");
 });

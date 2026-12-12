@@ -81,6 +81,28 @@ test("审批卡和工具行里没有 `{`", async ({ page }) => {
   await page.screenshot({ path: `${AUDIT_SHOT}/approval-mock.png` });
 });
 
+test("写入详情直接显示完整文件名和摘要，操作名不拆行", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 738 });
+  await login(page);
+  await openSeededBot(page, "小服");
+  await page.getByTestId("activity-toggle").click();
+  const write = page.getByRole("button", { name: /写入 周报\.md/ });
+  await write.click();
+  const summary = page.getByTestId("tool-inspector-summary");
+  await expect(page.getByTestId("tool-inspector-raw")).toBeHidden();
+  for (const text of ["周报.md", "本周完成"]) {
+    const field = summary.getByText(text);
+    await expect(field).toBeVisible();
+    expect(await field.evaluate((el) => el.scrollWidth - el.clientWidth), text).toBeLessThanOrEqual(1);
+  }
+  const lines = await summary.getByText("写入", { exact: true }).evaluate((el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    return range.getClientRects().length;
+  });
+  expect(lines).toBe(1);
+});
+
 test("点工具行，检查器高级里有原始参数", async ({ page }) => {
   await login(page);
   await openSeededBot(page, "小服");

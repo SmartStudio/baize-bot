@@ -1,3 +1,4 @@
+import { BotTemplate, ToolListResponse } from "@baize/shared";
 import { expect, test, login, openBot, teamCard, type Page } from "./fixtures";
 
 const shareDialog = (page: Page) => page.getByTestId("share-dialog");
@@ -229,6 +230,76 @@ const recordClipboard = (page: Page) =>
     });
   });
 const copiedLinks = (page: Page) => page.evaluate(() => (window as unknown as { __copied: string[] }).__copied);
+
+const changedExport: Record<string, (template: BotTemplate) => BotTemplate> = {
+  导出多出未核对的技能: (template) => ({
+    ...template,
+    skills: [...template.skills, { name: "新报价技能", steps: ["核对折扣"] }],
+  }),
+  导出的插件数量没变但配置不同: (template) => ({
+    ...template,
+    plugins: template.plugins.map((plugin) => ({ ...plugin, url: new URL("/new-mcp", plugin.url).href })),
+  }),
+};
+
+for (const [name, change] of Object.entries(changedExport)) {
+  test(`${name}时不复制，也不生成链接`, async ({ page }) => {
+    await recordClipboard(page);
+    await openShare(page, "小销");
+    const dialog = shareDialog(page);
+    await expect(summary(page)).toContainText("3 个技能");
+    await expect(summary(page)).toContainText("1 个插件的配置");
+    await page.route("**/api/bots/*/template", async (route) => {
+      const response = await route.fetch();
+      const template = BotTemplate.parse(await response.json());
+      await route.fulfill({ response, json: change(template) });
+    });
+
+    await dialog.getByTestId("share-copy").click();
+    await expect(dialog.getByRole("dialog")).toHaveAttribute("aria-busy", "false");
+    expect(await copiedLinks(page), "清单有变动时剪贴板保持原样").toEqual([]);
+    await expect(dialog.getByTestId("share-link")).toHaveCount(0);
+    await expect(dialog.getByRole("alert")).toContainText("刷新后重新核对");
+  });
+}
+
+test("导出净化插件地址并重排同一组内容时仍可复制", async ({ page }) => {
+  await recordClipboard(page);
+  await page.route("**/api/tools", async (route) => {
+    const response = await route.fetch();
+    const { items } = ToolListResponse.parse(await response.json());
+    const withParameters = items.map((tool) => {
+      const url = new URL(tool.url);
+      url.username = "test";
+      url.password = "example";
+      url.search = "?test=1";
+      url.hash = "#test";
+      return { ...tool, url: url.href };
+    });
+    await route.fulfill({ response, json: { items: withParameters } });
+  });
+  await openShare(page, "小销");
+  await page.route("**/api/bots/*/template", async (route) => {
+    const response = await route.fetch();
+    const template = BotTemplate.parse(await response.json());
+    await route.fulfill({
+      response,
+      json: {
+        ...template,
+        skills: template.skills.reverse(),
+        plugins: template.plugins.map((plugin) => ({ ...plugin, operations: plugin.operations.reverse() })),
+      },
+    });
+  });
+
+  const dialog = shareDialog(page);
+  await dialog.getByTestId("share-copy").click();
+  const link = dialog.getByTestId("share-link");
+  await expect(link).toHaveValue(/#/);
+  const value = await link.inputValue();
+  expect(await copiedLinks(page)).toEqual([value]);
+  expect(decodePack(value).plugins).toMatchObject([{ url: "https://mail.acme.com/mcp" }]);
+});
 
 const holdFirst = async (page: Page, pattern: string) => {
   let release!: () => void;

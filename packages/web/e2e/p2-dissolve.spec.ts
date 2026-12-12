@@ -9,6 +9,7 @@ test("项目页解散群：先确认，确认后回首页，侧栏和列表里�
   await teamItem(page).click();
   await expect(page.getByTestId("project-page").getByRole("heading", { name: TEAM_TITLE })).toBeVisible();
 
+  await page.getByText("更多操作", { exact: true }).click();
   await page.getByTestId("archive-group").click();
   const dialog = page.getByTestId("archive-group-dialog");
   await expect(dialog, "说清楚解散的后果").toContainText("群会从侧栏消失，正在做的活和挂着的审批都会停下");
