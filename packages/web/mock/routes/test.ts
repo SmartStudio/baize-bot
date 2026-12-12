@@ -15,6 +15,7 @@ import {
   ServerPush,
   RunId,
   SkillChange,
+  Viewer,
 } from "@baize/shared";
 import { z } from "zod";
 import {
@@ -76,6 +77,7 @@ const TestMessageRequest = z
     id: MessageId.optional(),
     silent: z.boolean().optional(),
     revision: z.number().int().nonnegative().optional(),
+    visibleTo: z.array(Viewer).min(1).nullable().optional(),
   })
   .strict();
 const PreferenceOfferRequest = z
@@ -277,10 +279,10 @@ export const testRoutes: Route = async ({ req, res, path, method, push }) => {
     const parsed = TestMessageRequest.safeParse(await readBody(req));
     if (!parsed.success) send(res, 400, { error: "消息参数不对" });
     else {
-      const { groupId, text, botId, createdAt, id, silent, revision } = parsed.data;
+      const { groupId, text, botId, createdAt, id, silent, revision, visibleTo } = parsed.data;
       const body: MessageBody =
         botId === undefined ? { kind: "user", text } : { kind: "bot", botId, text, streaming: false };
-      const message = appendMessage(groupId, body, { createdAt, id, revision });
+      const message = appendMessage(groupId, body, { createdAt, id, revision, visibleTo });
       // silent 只落 mock 状态不推送，这条消息页面只能从重拉的历史里读到。
       if (silent !== true) push({ type: "message", message });
       send(res, 204);

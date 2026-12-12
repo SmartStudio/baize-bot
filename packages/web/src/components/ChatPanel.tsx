@@ -20,6 +20,7 @@ import { TeamComputerNotes, TeamComputers, type ComputerChoicesView } from "./Co
 import { TaskCard } from "./TaskCard.js";
 import { memberIdsOf, type Conversation, type GroupTurn } from "../state/app.js";
 import { prefillOf } from "./routines/prefill.js";
+import { messageJumpOf } from "./messageJump.js";
 import { getDraftVersion, setDraft, useComposerDraft } from "../state/composer-drafts.js";
 import { ComposerTextarea } from "./ComposerTextarea.js";
 import { useFailureToast } from "./Toasts.js";
@@ -56,6 +57,7 @@ type Props = {
   onOpenTask: () => void;
   computerChoices: ComputerChoicesView | null;
   botPanelOpen: boolean;
+  liveOpen?: boolean;
   onToggleBotPanel: () => void;
 };
 
@@ -183,6 +185,7 @@ export const ChatPanel = ({
   onOpenTask,
   computerChoices,
   botPanelOpen,
+  liveOpen = false,
   onToggleBotPanel,
 }: Props) => {
   const groupId = conversation.groupId;
@@ -262,15 +265,69 @@ export const ChatPanel = ({
     if (oldest !== null) void onLoadOlder(groupId, oldest);
   };
 
-  useLayoutEffect(() => {
-    atBottom.current = true;
-    setShowScroll(false);
-    if (thread.current) thread.current.scrollTop = thread.current.scrollHeight;
-  }, [groupId]);
-
-  // 例行页的「改」和「新建」带着一句话跳过来。读完就把这次跳转的 state 换掉，刷新或后退回来都不再填一遍。
   const location = useLocation();
   const navigate = useNavigate();
+  const jumpTargetId = messageJumpOf(location.state);
+  const [seenJumpKey, setSeenJumpKey] = useState<string | null>(null);
+  const [pendingJump, setPendingJump] = useState<{
+    key: string;
+    groupId: GroupId;
+    messageId: MessageId;
+  } | null>(null);
+  const [highlighted, setHighlighted] = useState<{ groupId: GroupId; messageId: MessageId } | null>(null);
+  const highlightedId = highlighted?.groupId === groupId ? highlighted.messageId : null;
+  const prevGroupRef = useRef<GroupId | null>(null);
+  const jumpPagesRef = useRef<{ key: string; count: number }>({ key: "", count: 0 });
+  const jumpExhausted =
+    pendingJump !== null &&
+    pendingJump.groupId === groupId &&
+    history !== "loading" &&
+    edge !== undefined &&
+    !messages.some((m) => m.id === pendingJump.messageId) &&
+    (history === "failed" || !edge.hasMore || older === "failed" || oldest === null);
+  if (jumpTargetId !== null && location.key !== seenJumpKey) {
+    setSeenJumpKey(location.key);
+    setPendingJump({ key: location.key, groupId, messageId: jumpTargetId });
+    setHighlighted(null);
+  } else if (pendingJump !== null && ((pendingJump.groupId !== groupId && jumpTargetId === null) || jumpExhausted)) {
+    setPendingJump(null);
+  }
+
+  useEffect(() => {
+    if (highlighted === null) return;
+    const timer = setTimeout(() => setHighlighted(null), 3000);
+    return () => clearTimeout(timer);
+  }, [highlighted]);
+
+  useEffect(() => {
+    if (jumpTargetId === null) return;
+    if (!liveOpen) {
+      const active = document.activeElement;
+      if (active === null || active === document.body || active.closest(".composer") === null) {
+        input.current?.focus({ preventScroll: true });
+      }
+    }
+    navigate(location.pathname, { replace: true, state: null });
+  }, [jumpTargetId, liveOpen, location.pathname, navigate]);
+
+  useEffect(() => {
+    if (pendingJump === null || pendingJump.groupId !== groupId) return;
+    if (history === "loading" || edge === undefined) return;
+    if (messages.some((m) => m.id === pendingJump.messageId)) return;
+    if (jumpPagesRef.current.key !== pendingJump.key) {
+      jumpPagesRef.current = { key: pendingJump.key, count: 0 };
+    }
+    if (jumpPagesRef.current.count >= 10) {
+      void Promise.resolve().then(() => setPendingJump((cur) => (cur?.key === pendingJump.key ? null : cur)));
+      return;
+    }
+    if (history !== "failed" && edge.hasMore && older === "idle" && oldest !== null) {
+      jumpPagesRef.current = { key: pendingJump.key, count: jumpPagesRef.current.count + 1 };
+      void onLoadOlder(groupId, oldest);
+    }
+  }, [pendingJump, groupId, history, edge, messages, older, oldest, onLoadOlder]);
+
+  // 例行页的「改」和「新建」带着一句话跳过来。读完就把这次跳转的 state 换掉，刷新或后退回来都不再填一遍。
   const prefill = prefillOf(location.state);
   useEffect(() => {
     if (prefill === null) return;
@@ -282,12 +339,40 @@ export const ChatPanel = ({
   const syncThreadPosition = useCallback(() => {
     const list = thread.current;
     if (list === null) return;
+    const groupChanged = prevGroupRef.current !== groupId;
+    prevGroupRef.current = groupId;
+    if (pendingJump !== null && pendingJump.groupId === groupId) {
+      if (groupChanged) atBottom.current = false;
+      const target = list.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(pendingJump.messageId)}"]`);
+      if (target !== null && target.getClientRects().length > 0) {
+        const listRect = list.getBoundingClientRect();
+        const targetRect = target.getBoundingClientRect();
+        const delta = targetRect.top + targetRect.height / 2 - (listRect.top + listRect.height / 2);
+        list.scrollTop = Math.max(0, list.scrollTop + delta);
+        const distance = list.scrollHeight - list.scrollTop - list.clientHeight;
+        atBottom.current = distance < 24;
+        setShowScroll(distance > list.clientHeight);
+        anchor.current = anchorOf(list);
+        setPendingJump(null);
+        setHighlighted({ groupId, messageId: pendingJump.messageId });
+        return;
+      }
+      anchor.current = anchorOf(list);
+      return;
+    }
+    if (groupChanged) {
+      atBottom.current = true;
+      setShowScroll(false);
+      list.scrollTop = list.scrollHeight;
+      anchor.current = anchorOf(list);
+      return;
+    }
     if (anchor.current === null || !scrolledSince(list, anchor.current)) {
       if (atBottom.current) list.scrollTop = list.scrollHeight;
       else if (anchor.current !== null) keepInPlace(list, anchor.current);
     }
     anchor.current = anchorOf(list);
-  }, []);
+  }, [pendingJump, groupId]);
 
   useLayoutEffect(syncThreadPosition);
 
@@ -497,6 +582,7 @@ export const ChatPanel = ({
                 projectOfferActions={projectOfferActions}
                 onInspectTool={onInspectTool}
                 selectedToolId={inspectedToolId}
+                highlightedMessageId={highlightedId}
                 showSource={team}
               />
             </div>

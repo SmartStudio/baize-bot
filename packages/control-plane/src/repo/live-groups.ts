@@ -1,8 +1,11 @@
-import { GroupId, type UserId } from "@baize/shared";
+import { GroupId, type BotRole, type UserId } from "@baize/shared";
 import { and, eq, exists, isNull, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { groupMembers, groups } from "../db/schema.js";
 import type { Tx } from "./messages.js";
+
+/** 牌桌上的角色：不进队伍页和 Bot 列表，只在牌桌里出现，config 照带。 */
+export const TABLE_ROLES: readonly BotRole[] = ["player", "host"];
 
 /**
  * 群对外还在：没解散，也还有成员。

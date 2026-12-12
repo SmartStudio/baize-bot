@@ -49,6 +49,8 @@ import {
   MessageId,
   MessageListResponse,
   MessageResponse,
+  MessageSearchQuery,
+  MessageSearchResponse,
   PairLocalComputerRequest,
   PairLocalConflictResponse,
   ProjectResponse,
@@ -113,7 +115,13 @@ import { deleteGrant, listGrants } from "../repo/grants.js";
 import { createGroup, findGroup, listGroups } from "../repo/groups.js";
 import { archiveGroup } from "../repo/archive-group.js";
 import { findLiveGroupId } from "../repo/live-groups.js";
-import { appendMessageIfGroupAlive, findOwnedMessage, listGroupBots, listMessages } from "../repo/messages.js";
+import {
+  appendMessageIfGroupAlive,
+  findOwnedMessage,
+  listGroupBots,
+  listMessages,
+  searchMessages,
+} from "../repo/messages.js";
 import { SESSION_COOKIE, createSession, deleteSession, userForSession } from "../repo/sessions.js";
 import {
   createRoutine,
@@ -870,6 +878,16 @@ export function createApp(deps: AppDeps): Hono<Env> & { closeMcpClients(): Promi
     await agents.sendConfig(c.get("user").id);
     hub.push(c.get("user").id, { type: "skill_updated", skill });
     return c.json(SkillResponse.parse({ skill }), 201);
+  });
+
+  app.get("/api/messages/search", async (c) => {
+    const query = MessageSearchQuery.safeParse({
+      q: c.req.query("q"),
+      limit: c.req.query("limit"),
+    });
+    if (!query.success) return c.json({ error: "搜索参数不合法" }, 400);
+    const items = await searchMessages(db, c.get("user").id, { kind: "user" }, query.data.q, query.data.limit);
+    return c.json(MessageSearchResponse.parse({ items }));
   });
 
   app.get("/api/messages/:id", async (c) => {

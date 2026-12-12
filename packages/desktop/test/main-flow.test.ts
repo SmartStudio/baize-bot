@@ -17,8 +17,21 @@ const autoUpdater = vi.hoisted(() => ({
   quitAndInstall: vi.fn(),
 }));
 const appOn = vi.hoisted(() => vi.fn());
+const appFocus = vi.hoisted(() => vi.fn());
 const appExit = vi.hoisted(() => vi.fn());
 const appQuit = vi.hoisted(() => vi.fn());
+const registeredShortcuts = vi.hoisted(() => new Map<string, () => void>());
+const shortcutRegister = vi.hoisted(() =>
+  vi.fn((accelerator: string, callback: () => void) => {
+    registeredShortcuts.set(accelerator, callback);
+    return true;
+  }),
+);
+const shortcutUnregisterAll = vi.hoisted(() =>
+  vi.fn(() => {
+    registeredShortcuts.clear();
+  }),
+);
 const authCompleted = vi.hoisted(() => vi.fn());
 const reapGate = vi.hoisted(() => ({ current: null as Promise<void> | null }));
 const showMessageBox = vi.hoisted(() => vi.fn());
@@ -39,7 +52,7 @@ function liveCall<T = undefined>(window: { destroyed: boolean }, value?: T): T {
   return value as T;
 }
 const windows = vi.hoisted((): FakeWindow[] => []);
-const trays = vi.hoisted((): Array<{ on: MockInstance; setTitle: MockInstance }> => []);
+const trays = vi.hoisted((): Array<{ on: MockInstance; setTitle: MockInstance; setToolTip: MockInstance }> => []);
 const fsState = vi.hoisted(() => ({ credentials: null as string | null, writeError: null as Error | null }));
 const fsWrites = vi.hoisted((): string[] => []);
 const fetchState = vi.hoisted(() => ({
@@ -127,6 +140,7 @@ vi.mock("electron", () => {
         electronState.openAtLogin = openAtLogin;
       }),
       setAboutPanelOptions: vi.fn(),
+      focus: appFocus,
       exit: appExit,
       quit: appQuit,
       dock: {
@@ -137,6 +151,10 @@ vi.mock("electron", () => {
     autoUpdater,
     BrowserWindow: vi.fn(fakeWindow),
     dialog: { showErrorBox: vi.fn(), showMessageBox },
+    globalShortcut: {
+      register: shortcutRegister,
+      unregisterAll: shortcutUnregisterAll,
+    },
     ipcMain: {
       handle: (channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) =>
         ipcHandlers.set(channel, handler),
@@ -283,6 +301,14 @@ async function loadMain(): Promise<typeof import("../src/main.js")> {
   fetchState.urls.length = 0;
   dockBadges.length = 0;
   notifications.shown.length = 0;
+  registeredShortcuts.clear();
+  shortcutRegister.mockImplementation((accelerator: string, callback: () => void) => {
+    registeredShortcuts.set(accelerator, callback);
+    return true;
+  });
+  shortcutUnregisterAll.mockImplementation(() => {
+    registeredShortcuts.clear();
+  });
   ipcHandlers.clear();
   return import("../src/main.js");
 }
@@ -1743,6 +1769,123 @@ describe("桌面主进程代理流程", () => {
           out.mockRestore();
         }
       });
+    });
+  });
+
+  describe("全局唤起快捷键", () => {
+    let signalListeners: ReadonlyMap<"SIGINT" | "SIGTERM", readonly NodeJS.SignalsListener[]>;
+    beforeEach(() => {
+      signalListeners = new Map((["SIGINT", "SIGTERM"] as const).map((signal) => [signal, process.listeners(signal)]));
+    });
+    afterEach(() => {
+      electronState.ready = false;
+      for (const signal of ["SIGINT", "SIGTERM"] as const) {
+        for (const listener of process.listeners(signal)) {
+          if (!signalListeners.get(signal)?.includes(listener)) process.removeListener(signal, listener);
+        }
+      }
+    });
+
+    const boot = async (): Promise<void> => {
+      electronState.ready = true;
+      await loadMain();
+      await vi.waitFor(() => expect(appOn).toHaveBeenCalledWith("will-quit", expect.any(Function)));
+    };
+
+    it("就绪后注册 CommandOrControl+Shift+B，并在托盘提示展示当前平台快捷键", async () => {
+      const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+      Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+      try {
+        fsState.credentials = JSON.stringify({
+          ownerId: "user-1",
+          computerId: credentials.computerId,
+          encryptedToken: Buffer.from(credentials.token).toString("base64"),
+        });
+        fetchState.pendingByBot = [2];
+        await boot();
+        expect(shortcutRegister).toHaveBeenCalledWith("CommandOrControl+Shift+B", expect.any(Function));
+        expect(trays[0]?.setToolTip).toHaveBeenCalledWith("白泽（⌘⇧B 唤起）");
+        await vi.waitFor(() => expect(trays[0]?.setToolTip).toHaveBeenCalledWith("白泽 · 2 件等你确认（⌘⇧B 唤起）"));
+      } finally {
+        Object.defineProperty(process, "platform", platform);
+        fsState.credentials = null;
+      }
+
+      Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+      try {
+        await boot();
+        expect(trays[0]?.setToolTip).toHaveBeenCalledWith("白泽（Ctrl+Shift+B 唤起）");
+      } finally {
+        Object.defineProperty(process, "platform", platform);
+      }
+    });
+
+    it("按下全局快捷键把最小化主窗口还原并唤起到前台，不重载当前页", async () => {
+      const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+      Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+      try {
+        await boot();
+        const window = windows[0]!;
+        const loadURL = window["loadURL"] as Mock<(url: string) => Promise<void>>;
+        await loadURL("http://127.0.0.1:1/g/grp_1");
+        loadURL.mockClear();
+        vi.mocked(window["isMinimized"] as MockInstance).mockReturnValue(true);
+
+        registeredShortcuts.get("CommandOrControl+Shift+B")?.();
+
+        expect(appFocus).toHaveBeenCalledWith({ steal: true });
+        expect(window["restore"]).toHaveBeenCalledTimes(1);
+        expect(window.show).toHaveBeenCalled();
+        expect(window.focus).toHaveBeenCalled();
+        expect(loadURL).not.toHaveBeenCalled();
+      } finally {
+        Object.defineProperty(process, "platform", platform);
+      }
+    });
+
+    it("非 macOS 按下全局快捷键不调 app.focus({ steal: true })，主窗口关闭后按下会重新创建", async () => {
+      const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+      Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+      try {
+        await boot();
+        const closed = windows[0]!;
+        const onClosed = closed.on.mock.calls.find((args) => args[0] === "closed")?.[1] as () => void;
+        closed.destroyed = true;
+        onClosed();
+
+        registeredShortcuts.get("CommandOrControl+Shift+B")?.();
+        await vi.waitFor(() => expect(windows).toHaveLength(3));
+        expect(appFocus).not.toHaveBeenCalled();
+        expect(windows[2]?.loadURL).toHaveBeenCalledWith("http://127.0.0.1:1");
+      } finally {
+        Object.defineProperty(process, "platform", platform);
+      }
+    });
+
+    it("热键已被占用（register 返回 false）时不弹错、不崩溃，托盘保持纯文字", async () => {
+      shortcutRegister.mockReturnValueOnce(false);
+      const out = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+      try {
+        await boot();
+        const { dialog } = await import("electron");
+        expect(dialog.showErrorBox).not.toHaveBeenCalled();
+        expect(trays[0]?.setToolTip).toHaveBeenLastCalledWith("白泽");
+        expect(out.mock.calls.some(([line]) => String(line).includes("global-shortcut-unavailable"))).toBe(true);
+      } finally {
+        out.mockRestore();
+      }
+    });
+
+    it("will-quit 和 before-quit 清理全局快捷键（unregisterAll 只调一次）", async () => {
+      await boot();
+      const willQuit = appOn.mock.calls.find(([name]) => name === "will-quit")?.[1] as () => void;
+      const beforeQuit = appOn.mock.calls.find(([name]) => name === "before-quit")?.[1] as (e: unknown) => void;
+
+      beforeQuit(fakeEvent());
+      await vi.waitFor(() => expect(shortcutUnregisterAll).toHaveBeenCalledTimes(1));
+
+      willQuit();
+      expect(shortcutUnregisterAll).toHaveBeenCalledTimes(1);
     });
   });
 });

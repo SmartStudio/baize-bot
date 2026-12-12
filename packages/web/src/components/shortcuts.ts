@@ -32,8 +32,9 @@ export const shortcutSections = (client: ClientPlatform = clientPlatform()): Sho
     {
       title: "哪里都能用",
       rows: [
-        { keys: [mod, "K"], what: "快速切换 Bot、群、项目" },
+        { keys: [mod, "K"], what: "快速切换 Bot、群、项目、搜消息" },
         { keys: [mod, "/"], what: "看快捷键" },
+        { keys: [mod, client === "mac" ? "⇧" : "Shift", "B"], what: "桌面版全局唤起白泽窗口" },
         { keys: ["Esc"], what: "关掉最上面一层：弹窗、检查器、抽屉" },
       ],
     },

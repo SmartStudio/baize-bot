@@ -1,8 +1,24 @@
-import { Message, MessageId, type MessageBody } from "@baize/shared";
+import { Message, MessageId, type MessageBody, type Viewer } from "@baize/shared";
 import { messagesByGroupId, nextSuffix } from "./store.js";
 
 // 测试钩子：按消息记接下来几次单拉回 503，造「单拉失败了一次」。
 export const messageFetchFaults = new Map<string, number>();
+
+const messageSeqs = new Map<string, number>();
+let lastMessageSeq = 0;
+
+export const resetMessageSeqs = (): void => {
+  messageSeqs.clear();
+  lastMessageSeq = 0;
+};
+
+export const assignMessageSeq = (id: string): number => {
+  const seq = ++lastMessageSeq;
+  messageSeqs.set(id, seq);
+  return seq;
+};
+
+export const seqOfMessage = (id: string): number => messageSeqs.get(id) ?? 0;
 
 export const appendMessage = (
   groupId: string,
@@ -11,7 +27,13 @@ export const appendMessage = (
     createdAt = new Date().toISOString(),
     id = `msg_${nextSuffix()}`,
     revision = 0,
-  }: { createdAt?: string | undefined; id?: string | undefined; revision?: number | undefined } = {},
+    visibleTo = null,
+  }: {
+    createdAt?: string | undefined;
+    id?: string | undefined;
+    revision?: number | undefined;
+    visibleTo?: Viewer[] | null | undefined;
+  } = {},
 ): Message => {
   const message = Message.parse({
     id: MessageId.parse(id),
@@ -19,8 +41,9 @@ export const appendMessage = (
     body,
     createdAt,
     revision,
-    visibleTo: null,
+    visibleTo,
   });
+  assignMessageSeq(message.id);
   const list = messagesByGroupId.get(groupId);
   if (list) list.push(message);
   else messagesByGroupId.set(groupId, [message]);

@@ -31,6 +31,7 @@ import {
   type LiveId,
   type Message,
   type MessageId,
+  type MessageSearchResponse,
   type Preference,
   type HintRequest,
   type PokerActRequest,
@@ -101,6 +102,10 @@ export type AppActions = {
   loadOlderMessages: (groupId: GroupId, before: MessageId) => Promise<void>;
   // 单拉一条消息，补流式 delta 漏掉的那几版。after 是最近一次发现漏档的号。
   loadMessage: (messageId: MessageId, after: Seq) => Promise<void>;
+  searchMessages: (
+    query: string,
+    options?: { readonly limit?: number; readonly signal?: AbortSignal },
+  ) => Promise<MessageSearchResponse | undefined>;
   sendMessage: (groupId: GroupId, text: string) => Promise<void>;
   decideApproval: (approvalId: ApprovalId, request: DecideApprovalRequest) => Promise<void>;
   decideDraft: (draftId: DraftId, request: DecideDraftRequest) => Promise<void>;
@@ -555,6 +560,10 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       ),
       loadMessage: signedIn((scope, messageId: MessageId, after: Seq) =>
         loadMessageGap(loadBucket, scope, messageId, after),
+      ),
+      searchMessages: signedIn(
+        async ({ api }, query: string, options?: { readonly limit?: number; readonly signal?: AbortSignal }) =>
+          api.searchMessages(query, options),
       ),
       sendMessage: signedIn(async ({ api, put }, groupId: GroupId, text: string) => {
         const seq = nextSeq();

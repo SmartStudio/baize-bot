@@ -3,9 +3,14 @@ import {
   BotId,
   CreateGroupRequest,
   DecideApprovalRequest,
+  MessageSearchHit,
+  MessageSearchQuery,
+  MessageSearchResponse,
+  buildSearchSnippet,
   metricKeyOf,
   SendMessageRequest,
   UpdateTaskRequest,
+  type MessageSearchSender,
   type ProjectGoal,
   type TopicTask,
 } from "@baize/shared";
@@ -14,6 +19,7 @@ import {
   approvals,
   approvalsIn,
   assignTask,
+  bots,
   createGroup,
   groups,
   grants,
@@ -32,6 +38,7 @@ import {
   canGrant,
   contentIn,
   currentGeneration,
+  seqOfMessage,
   settleApproval,
   settleLatestPending,
   streamBotReply,
@@ -117,6 +124,60 @@ export const groupRoutes: Route = async ({ req, res, url, path, method, push }) 
         send(res, 200, { task: next });
       }
     }
+    return true;
+  }
+
+  if (path === "/api/messages/search" && method === "GET") {
+    const parsed = MessageSearchQuery.safeParse({
+      q: url.searchParams.get("q") ?? undefined,
+      limit: url.searchParams.get("limit") ?? undefined,
+    });
+    if (!parsed.success) {
+      send(res, 400, { error: "搜索参数不合法" });
+      return true;
+    }
+    const { q, limit } = parsed.data;
+    const needle = q.toLocaleLowerCase();
+    const hits: MessageSearchHit[] = [];
+    for (const group of groups.values()) {
+      let groupName: string;
+      if (group.kind === "solo") {
+        const bot = bots.get(group.botIds[0]);
+        if (bot === undefined || bot.role === "player" || bot.role === "host") continue;
+        groupName = bot.name;
+      } else {
+        const hasLiveMember = group.botIds.some((id) => bots.has(id));
+        const task = tasks.get(group.taskId);
+        if (!hasLiveMember || task === undefined) continue;
+        groupName = task.title;
+      }
+      for (const message of messagesByGroupId.get(group.id) ?? []) {
+        if (message.visibleTo !== null && !message.visibleTo.some((viewer) => viewer.kind === "user")) continue;
+        const { body } = message;
+        if (body.kind !== "user" && body.kind !== "bot" && body.kind !== "system") continue;
+        if (!body.text.toLocaleLowerCase().includes(needle)) continue;
+        const sender: MessageSearchSender =
+          body.kind === "user"
+            ? { kind: "user" }
+            : body.kind === "system"
+              ? { kind: "system" }
+              : { kind: "bot", botId: body.botId, name: bots.get(body.botId)?.name ?? null };
+        hits.push(
+          MessageSearchHit.parse({
+            messageId: message.id,
+            seq: seqOfMessage(message.id),
+            groupId: message.groupId,
+            groupKind: group.kind,
+            groupName,
+            sender,
+            snippet: buildSearchSnippet(body.text, q),
+            createdAt: message.createdAt,
+          }),
+        );
+      }
+    }
+    hits.sort((left, right) => right.seq - left.seq);
+    send(res, 200, MessageSearchResponse.parse({ items: hits.slice(0, limit) }));
     return true;
   }
 
