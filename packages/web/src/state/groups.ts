@@ -1,4 +1,4 @@
-import type { BotId, Group, GroupId, GroupListItem, Message, MessageId, TopicTask } from "@baize/shared";
+import type { BotId, Group, GroupId, GroupListItem, Message, MessageId, TaskId, TopicTask } from "@baize/shared";
 import { newer, shelfLoad, shelfPrepend, shelfRow, shelfWrite, type Seq } from "./stamped.js";
 import type {
   Action,
@@ -189,6 +189,13 @@ const conversationOf = (group: Group, task: TopicTask): Conversation => {
   return { kind: "team", botIds: group.botIds, chiefBotId: group.chiefBotId, task, poker: false, ...base };
 };
 
+const clearMetricsSync = (current: ReadyState["metricsSync"], taskId: TaskId): ReadyState["metricsSync"] => {
+  if (current[taskId] === undefined) return current;
+  const next = { ...current };
+  delete next[taskId];
+  return next;
+};
+
 export const reduceGroups = (state: ReadyState, action: Action): ReadyState => {
   switch (action.type) {
     case "bot_created": {
@@ -285,13 +292,90 @@ export const reduceGroups = (state: ReadyState, action: Action): ReadyState => {
     }
     case "turns_cleared":
       return { ...state, groupTurns: {}, turnEpochs: {} };
-    case "task_updated":
+    case "task_updated": {
+      const current = state.metricsSync[action.task.id];
+      const metricsSync =
+        current === undefined || (current.status === "syncing" && current.phase === "patching")
+          ? state.metricsSync
+          : clearMetricsSync(state.metricsSync, action.task.id);
       return {
         ...state,
+        metricsSync,
         conversations: state.conversations.map((c) =>
           c.kind === "team" && c.task.id === action.task.id ? { ...c, task: action.task } : c,
         ),
       };
+    }
+    case "task_metrics_sync_start": {
+      const current = state.metricsSync[action.taskId];
+      if (current !== undefined && current.epoch >= action.epoch) return state;
+      return {
+        ...state,
+        metricsSync: {
+          ...state.metricsSync,
+          [action.taskId]: { status: "syncing", epoch: action.epoch, phase: "patching" },
+        },
+      };
+    }
+    case "task_metrics_sync_confirming": {
+      const current = state.metricsSync[action.taskId];
+      if (current?.status !== "syncing" || current.epoch !== action.epoch) return state;
+      return {
+        ...state,
+        metricsSync: {
+          ...state.metricsSync,
+          [action.taskId]: { ...current, phase: "confirming" },
+        },
+      };
+    }
+    case "task_metrics_unsynced": {
+      const current = state.metricsSync[action.taskId];
+      if (current?.status !== "syncing" || current.epoch !== action.epoch) return state;
+      return {
+        ...state,
+        metricsSync: {
+          ...state.metricsSync,
+          [action.taskId]: { status: "unsynced", epoch: action.epoch, reason: action.reason },
+        },
+      };
+    }
+    case "task_metrics_synced": {
+      const current = state.metricsSync[action.taskId];
+      if (current === undefined || current.epoch !== action.epoch) return state;
+      return {
+        ...state,
+        metricsSync: clearMetricsSync(state.metricsSync, action.taskId),
+      };
+    }
+    case "task_metrics_retry_start": {
+      const current = state.metricsSync[action.taskId];
+      if (current?.status !== "unsynced" || current.epoch >= action.epoch) return state;
+      return {
+        ...state,
+        metricsSync: {
+          ...state.metricsSync,
+          [action.taskId]: {
+            status: "syncing",
+            epoch: action.epoch,
+            phase: "confirming",
+            retryReason: current.reason,
+          },
+        },
+      };
+    }
+    case "task_metrics_retry_failed": {
+      const current = state.metricsSync[action.taskId];
+      if (current?.status !== "syncing" || current.epoch !== action.epoch || current.retryReason === undefined) {
+        return state;
+      }
+      return {
+        ...state,
+        metricsSync: {
+          ...state.metricsSync,
+          [action.taskId]: { status: "unsynced", epoch: action.epoch, reason: current.retryReason },
+        },
+      };
+    }
     case "messages_set": {
       // 历史不是全量，本地有它没有的消息照留。侧栏的最近一条和漏档记录跟着这份历史一起刷新。
       const messages = shelfLoad(state.messages, action.groupId, messageStamp, action.messages, "kept");

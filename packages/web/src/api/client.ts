@@ -77,6 +77,7 @@ import {
   type GroupId,
   type GrantId,
   type MessageId,
+  type MetricSource,
   type OAuthPlatform,
   type CreatePokerTableRequest,
   type HintRequest,
@@ -156,6 +157,13 @@ export type BotDraft = {
   notify?: boolean;
 };
 
+export type GoalPatch = Omit<ProjectGoal, "metric"> & { metric?: ProjectGoal["metric"] };
+
+export type TaskPatch =
+  | { checklist: ChecklistItem[] }
+  | { goal: GoalPatch | null }
+  | { metricSources: MetricSource[]; goal?: GoalPatch | null };
+
 // 带 signal 的一份给一次登录会话用，登出时整批取消。
 export const createApi = (signal?: AbortSignal) => {
   const send = (method: Method, path: string, body?: unknown) => sendWith(signal, method, path, body);
@@ -190,10 +198,7 @@ export const createApi = (signal?: AbortSignal) => {
     deleteTool: async (id: ToolConnectionId): Promise<void> => {
       await send("DELETE", `/tools/${encodeURIComponent(id)}`);
     },
-    updateTask: async (
-      id: TaskId,
-      patch: { checklist: ChecklistItem[] } | { goal: ProjectGoal | null },
-    ): Promise<TopicTask> =>
+    updateTask: async (id: TaskId, patch: TaskPatch): Promise<TopicTask> =>
       (await json(UpdateTaskResponse, await send("PATCH", `/tasks/${encodeURIComponent(id)}`, patch))).task,
     archiveGroup: async (groupId: GroupId): Promise<void> => {
       await send("POST", `/groups/${encodeURIComponent(groupId)}/archive`);
