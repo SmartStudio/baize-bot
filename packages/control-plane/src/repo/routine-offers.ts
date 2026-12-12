@@ -60,6 +60,7 @@ export async function decideRoutineOffer(
   ownerId: UserId,
   offer: RoutineOfferMessage,
   decision: "add" | "dismiss",
+  now: () => Date,
 ): Promise<DecideRoutineOfferResult> {
   if (decision === "dismiss") {
     const message = await settleOffer(db, offer, { ...offer.body, status: "dismissed" });
@@ -87,7 +88,7 @@ export async function decideRoutineOffer(
         botId: body.executorBotId,
         name: body.name,
         instruction: body.instruction,
-        triggers: [{ kind: "cron", expr: body.cron, lastFiredAt: null }],
+        triggers: [{ kind: "cron", expr: body.cron, lastFiredAt: now().toISOString() }],
         onFailure: "stop_and_tell",
         groupId: body.groupId,
         purpose: body.purpose,

@@ -6,7 +6,7 @@ import { TABLE_GROUP_ERROR } from "../../repo/routines.js";
 import type { PushHub } from "../../ws/hub.js";
 import type { Env } from "../app.js";
 
-export type RoutineOfferRouteDeps = { readonly db: Db; readonly push: PushHub };
+export type RoutineOfferRouteDeps = { readonly db: Db; readonly push: PushHub; readonly scheduleNow: () => Date };
 
 const NOT_FOUND = { error: "没有这个对象" } as const;
 
@@ -23,7 +23,7 @@ export function createRoutineOfferRoutes(deps: RoutineOfferRouteDeps): Hono<Env>
     const body = DecideRoutineOfferRequest.safeParse(await c.req.json().catch(() => null));
     if (!body.success) return c.json({ error: body.error.issues[0]?.message ?? "请求体不合法" }, 400);
 
-    const decided = await decideRoutineOffer(deps.db, ownerId, offer, body.data.decision);
+    const decided = await decideRoutineOffer(deps.db, ownerId, offer, body.data.decision, deps.scheduleNow);
     if (decided.kind === "already_decided") return c.json({ error: "这条卡已经有结论了" }, 409);
     if (decided.kind === "executor_gone") return c.json({ error: "执行这条例行的 Bot 已经不在了" }, 404);
     if (decided.kind === "executor_outside") return c.json({ error: "执行者不在那个项目群里" }, 400);

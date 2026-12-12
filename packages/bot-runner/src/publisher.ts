@@ -1,4 +1,5 @@
 import {
+  PUBLISH_ATTEMPT_MS,
   type AgentToControl,
   type BotId,
   type BrowserPlatform,
@@ -16,7 +17,7 @@ import { acquireBotBrowserMutex, BotPausedError } from "./browser-mutex.js";
 import { draftCopyName } from "./drafts.js";
 import { evaluateIsolated } from "./isolated-world.js";
 import { botDirs } from "./paths.js";
-import { attachmentCopyName, downloadAttachment, type AttachmentLive } from "./attachments.js";
+import { attachmentCopyName, downloadAttachment, endpoint, type AttachmentLive } from "./attachments.js";
 
 // 发布器：控制面批准草稿后下行 publish_draft，这里在助理 Chrome 的后台标签页里发出去，回 publish_result。
 // 不挂在 Runner 上，电脑代理收到报文直接调，不经过群道的 prompt 队列；与 Bot 的浏览器工具共用互斥锁，各用各的标签页。
@@ -326,7 +327,13 @@ interface Site {
 }
 
 /** 在发布标签页上按表里的元素找、点、填、传图。每一步都先看是不是被踢到登录页。 */
-function pageDriver(tab: PublishTab, site: Site, stepMs: number, progress: Progress) {
+function pageDriver(
+  tab: PublishTab,
+  site: Site,
+  stepMs: number,
+  progress: Progress,
+  beforeSubmit: () => Promise<void>,
+) {
   const evaluate = async (expression: string, returnByValue = true): Promise<Record<string, unknown>> => {
     const result = await evaluateIsolated(tab.send, { expression, returnByValue, awaitPromise: true });
     if (result.exceptionDetails !== undefined) throw new Error("页面脚本出错");
@@ -362,7 +369,7 @@ function pageDriver(tab: PublishTab, site: Site, stepMs: number, progress: Progr
       throw new PublishFailure("error", `打不开${site.name.trimEnd()}：${result.errorText}`);
   };
 
-  const click = async (element: PageElement, fraction = 0.5): Promise<void> => {
+  const click = async (element: PageElement, fraction = 0.5, beforePress?: () => Promise<void>): Promise<void> => {
     const point = await waitFor(element.step, async () => {
       const value = await valueOf(`(() => {
   const el = ${pick(element)};
@@ -374,6 +381,7 @@ function pageDriver(tab: PublishTab, site: Site, stepMs: number, progress: Progr
       return (value ?? null) as { x: number; y: number } | null;
     });
     await tab.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
+    if (beforePress !== undefined) await beforePress();
     // 真鼠标按下时 PointerEvent.pressure 是 0.5，不带 force 页面读到 0。
     await tab.send("Input.dispatchMouseEvent", {
       type: "mousePressed",
@@ -435,7 +443,8 @@ function pageDriver(tab: PublishTab, site: Site, stepMs: number, progress: Progr
   const absent = async (element: PageElement): Promise<true | null> =>
     (await valueOf(`${pick(element)} === null`)) === true ? true : null;
 
-  return { valueOf, currentUrl, waitFor, navigate, click, typeInto, upload, absent };
+  const submit = (element: PageElement, fraction?: number) => click(element, fraction, beforeSubmit);
+  return { valueOf, currentUrl, waitFor, navigate, click, submit, typeInto, upload, absent };
 }
 
 type PageDriver = ReturnType<typeof pageDriver>;
@@ -452,7 +461,7 @@ async function fillXiaohongshu(
   await page.upload(pages.imageInput, pages.imagePreview, files);
   if (post.title !== null) await page.typeInto(pages.titleInput, [post.title]);
   await page.typeInto(pages.bodyEditor, post.text.split("\n"));
-  await page.click(pages.publishButton, pages.publishButton.clickX);
+  await page.submit(pages.publishButton, pages.publishButton.clickX);
   progress.phase = "submitted";
   await page.waitFor("等发布完成", async () => (pages.isPublished(await page.currentUrl()) ? true : null));
   progress.phase = "published";
@@ -486,7 +495,7 @@ async function fillX(
   }
   await page.typeInto(pages.bodyEditor, text.split("\n"));
   await page.upload(pages.imageInput, pages.imagePreview, files);
-  await page.click(pages.publishButton);
+  await page.submit(pages.publishButton);
   progress.phase = "submitted";
   // 发出去弹窗就收起，正文框跟着没了。
   await page.waitFor("等发布完成", () => page.absent(pages.bodyEditor));
@@ -504,12 +513,35 @@ async function fillX(
     : { status: "ok", url: link, externalId: id };
 }
 
+type QueuedDraft = PublishDraftMessage & { readonly expiresAt: number };
+
+function checkQueueTime(message: QueuedDraft): void {
+  if (Date.now() >= message.expiresAt) throw new PublishFailure("error", "这次发布已超时，已停止提交");
+}
+
+async function reserveSubmission(message: QueuedDraft, deps: PublisherDeps): Promise<void> {
+  checkQueueTime(message);
+  if (deps.liveHub === undefined) throw new PublishFailure("error", "无法向控制面确认发布，已停止提交");
+  const { hub, gateway } = deps.liveHub();
+  const response = await fetch(endpoint(hub.baseUrl, `drafts/${encodeURIComponent(message.draftId)}/submit`), {
+    method: "POST",
+    headers: { authorization: `Bearer ${gateway.apiKey}`, "content-type": "application/json" },
+    body: JSON.stringify({ attempt: message.attempt }),
+    redirect: "error",
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (response.status !== 204) {
+    await response.body?.cancel();
+    throw new PublishFailure("error", "控制面未确认这次发布，已停止提交");
+  }
+  checkQueueTime(message);
+}
+
 /** 排队、开后台标签页、到点停，把异常按走到哪一步翻成结果。各平台只给出怎么填。 */
 async function publishInTab(
   deps: PublisherDeps,
   site: Site,
-  images: readonly DraftImage[],
-  botId: BotId | null,
+  message: QueuedDraft,
   fill: (page: PageDriver, files: readonly string[], progress: Progress) => Promise<PublishResult>,
 ): Promise<PublishResult> {
   const limits = deps.limits ?? PUBLISH_LIMITS;
@@ -517,12 +549,18 @@ async function publishInTab(
   try {
     // 验配图也排在队里：入队顺序就是到达顺序，先到的先发，不看谁的文件先读完。
     return await oneAtATime(async () => {
-      const files = await draftFiles(deps.dataDir, botId, images, deps.liveHub);
+      checkQueueTime(message);
+      const files = await draftFiles(deps.dataDir, message.botId, message.content.images, deps.liveHub);
       return inBackgroundTab(
         deps,
         limits.totalMs,
         () => new PublishFailure("error", `发布超时：${limits.totalMs / 1000} 秒没发完，停在「${progress.step}」`),
-        (tab) => fill(pageDriver(tab, site, limits.stepMs, progress), files, progress),
+        (tab) =>
+          fill(
+            pageDriver(tab, site, limits.stepMs, progress, () => reserveSubmission(message, deps)),
+            files,
+            progress,
+          ),
       );
     });
   } catch (error) {
@@ -540,9 +578,9 @@ async function publishInTab(
   }
 }
 
-type Publisher = (message: PublishDraftMessage, deps: PublisherDeps) => Promise<PublishResult>;
+type Publisher = (message: QueuedDraft, deps: PublisherDeps) => Promise<PublishResult>;
 
-async function publishToXiaohongshu(message: PublishDraftMessage, deps: PublisherDeps): Promise<PublishResult> {
+async function publishToXiaohongshu(message: QueuedDraft, deps: PublisherDeps): Promise<PublishResult> {
   const { content } = message;
   if (content.kind !== "post") return failed("error", "小红书发布器只发笔记，回复还没接上");
   if (content.images.length === 0) return failed("error", "小红书笔记至少要一张图");
@@ -554,14 +592,14 @@ async function publishToXiaohongshu(message: PublishDraftMessage, deps: Publishe
     manageUrl: pages.manageUrl,
     isLoginPage: pages.isLoginPage,
   };
-  return publishInTab(deps, site, content.images, message.botId, (page, files, progress) =>
+  return publishInTab(deps, site, message, (page, files, progress) =>
     fillXiaohongshu(page, pages, content, files, progress),
   );
 }
 
 const X_MAX_IMAGES = draftImageRules("x", "computer").maxImages;
 
-async function publishToX(message: PublishDraftMessage, deps: PublisherDeps): Promise<PublishResult> {
+async function publishToX(message: QueuedDraft, deps: PublisherDeps): Promise<PublishResult> {
   const { content } = message;
   const pages = deps.x ?? X_PAGES;
   if (content.images.length > X_MAX_IMAGES) return failed("error", `X 一条帖子最多带 ${X_MAX_IMAGES} 张图`);
@@ -575,7 +613,7 @@ async function publishToX(message: PublishDraftMessage, deps: PublisherDeps): Pr
     isLoginPage: pages.isLoginPage,
   };
   // 标题不发：走接口那一格也只发正文，同一条草稿两种连法发出去得一样。
-  return publishInTab(deps, site, content.images, message.botId, (page, files, progress) =>
+  return publishInTab(deps, site, message, (page, files, progress) =>
     fillX(page, pages, statusPage, content.text, files, progress),
   );
 }
@@ -583,11 +621,13 @@ async function publishToX(message: PublishDraftMessage, deps: PublisherDeps): Pr
 const PUBLISHERS: Record<BrowserPlatform, Publisher> = { xiaohongshu: publishToXiaohongshu, x: publishToX };
 
 export async function publishDraft(message: PublishDraftMessage, deps: PublisherDeps): Promise<PublishResultMessage> {
+  // 本机只算排队耗时，两台机器的时钟可能不同。认领是否还有效由控制面在点击前判定。
+  const queued = { ...message, expiresAt: Date.now() + PUBLISH_ATTEMPT_MS };
   const lease = message.botId === null ? null : acquireBotBrowserMutex(deps.dataDir, message.botId);
   const publish = PUBLISHERS[message.platform];
   let result: PublishResult;
   try {
-    result = await (lease === null ? publish(message, deps) : lease.run(() => publish(message, deps)));
+    result = await (lease === null ? publish(queued, deps) : lease.run(() => publish(queued, deps)));
   } catch (error) {
     result =
       error instanceof BotPausedError

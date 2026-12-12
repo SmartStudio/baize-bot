@@ -59,7 +59,7 @@ export async function publishFailed(
 }
 
 /**
- * 没发出去的草稿推一次新状态，再发一条「没办成」。通知按普通通知走免打扰，用户不在线就丢。
+ * 通知按普通通知走免打扰，用户不在线就丢。
  * 这一下把账号记成过期或记上缺授权范围的，账号的新状态夹在两者之间推，不另发通知：草稿那条已经叫人去重新登录或重连。
  * 账号这边已经有结论的（早先记过期、通知过了，或认领之后已经重登），这里只推草稿状态，不再发通知。
  */
@@ -75,9 +75,13 @@ export async function announceFailure(
     deps.push.push(ownerId, { type: "account_updated", account: login.account });
   const failure = draft.failure ?? "error";
   const reason = failure === "forbidden" ? FORBIDDEN_TEXT[draft.platform] : FAILURE_TEXT[failure];
+  const title = `${PLATFORM_LABEL[draft.platform]}上的「${titleOf(draft)}」`;
   await deps.notifications.publish(ownerId, {
-    kind: "failed",
-    text: `${PLATFORM_LABEL[draft.platform]}上的「${titleOf(draft)}」没发出去：${reason}`,
+    kind: draft.status === "unconfirmed" ? "unconfirmed" : "failed",
+    text:
+      draft.status === "unconfirmed"
+        ? `${title}发布结果待核实，请先去平台查看，避免重复发布`
+        : `${title}没发出去：${reason}`,
     groupId: draft.groupId,
   });
   // 登录状态随 config.accounts 下发，运行器按它决定可直接发布档还放不放行。

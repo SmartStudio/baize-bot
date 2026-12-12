@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { AccountId, BotId, ControlToAgent, DraftId } from "@baize/shared";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createBotBrowser } from "../src/browser.js";
 import { acquireBotBrowserMutex } from "../src/browser-mutex.js";
 import type { CdpConnection } from "../src/cdp.js";
@@ -152,6 +152,10 @@ async function startCreatorSite(mode: SiteMode, publishDelayMs = 0) {
         response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
         response.end(body);
       };
+      if (request.method === "POST" && /^\/drafts\/[^/]+\/submit$/.test(url.pathname)) {
+        response.writeHead(204).end();
+        return;
+      }
       if (url.pathname === "/publish/publish") {
         if (mode === "hang") {
           hanging.push(response);
@@ -308,6 +312,27 @@ describe("发布器先验草稿，不碰浏览器", () => {
     dataDir = mkdtempSync(join(tmpdir(), "baize-publisher-check-"));
   });
   afterAll(() => rmSync(dataDir, { recursive: true, force: true }));
+
+  it("在浏览器锁后排队超过认领期限，释放后不打开浏览器", async () => {
+    const image = draftCopy(dataDir, "过期");
+    const probe = noBrowserCalls();
+    const lease = acquireBotBrowserMutex(dataDir, BotId.parse("bot-1"));
+    const release = await lease.mutex.acquire(undefined);
+    try {
+      const pending = publishDraft(
+        draftMessage("draft-stale", { title: "t", text: "正文", images: [image] }),
+        probe.deps(dataDir),
+      );
+      vi.setSystemTime(Date.now() + 11 * 60_000);
+      release();
+      const result = await pending;
+      expect(probe.calls()).toBe(0);
+      expect(result.result).toMatchObject({ status: "failed", reason: "error" });
+    } finally {
+      vi.useRealTimers();
+      lease.release();
+    }
+  });
 
   it("Bot 暂停时发布回 paused，不连接浏览器", async () => {
     const image = draftCopy(dataDir, "暂停");
@@ -480,6 +505,7 @@ describe.skipIf(chromeBinary === null)("小红书发布器（真 Chrome 加假�
   const depsFor = (creator: CreatorSite, limits = { totalMs: 30_000, stepMs: 3_000 }): PublisherDeps => ({
     dataDir,
     browser: { connection: async () => chrome.connection },
+    liveHub: () => ({ hub: { baseUrl: creator.url }, gateway: { baseUrl: creator.url, apiKey: "test" } }),
     xiaohongshu: {
       ...XIAOHONGSHU_PAGES,
       publishUrl: `${creator.url}/publish/publish`,

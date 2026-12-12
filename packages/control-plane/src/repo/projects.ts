@@ -99,6 +99,7 @@ export async function decideProjectOffer(
   ownerId: UserId,
   offer: ProjectOfferMessage,
   decision: { readonly decision: "start"; readonly name?: string | undefined } | { readonly decision: "dismiss" },
+  now: () => Date,
 ): Promise<DecideProjectOfferResult> {
   if (decision.decision === "dismiss") {
     const message = await claimOffer(db, offer, { ...offer.body, status: "dismissed" });
@@ -160,6 +161,7 @@ export async function decideProjectOffer(
       });
       const task = await writeOfferGoal(tx, opened.task, offer.body);
 
+      const baseline = now().toISOString();
       const rows = await tx
         .insert(routines)
         .values(
@@ -169,8 +171,7 @@ export async function decideProjectOffer(
             groupId: projectGroupId,
             name: routine.name,
             instruction: routine.instruction,
-            // lastFiredAt 为 null 时调度器先对齐到当前时刻，刚建的不会立刻补跑一次。
-            triggers: [{ kind: "cron" as const, expr: routine.expr, lastFiredAt: null }],
+            triggers: [{ kind: "cron" as const, expr: routine.expr, lastFiredAt: baseline }],
             onFailure: "stop_and_tell" as const,
             purpose: "plan" as const,
             state: "on" as const,

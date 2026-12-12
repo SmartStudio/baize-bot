@@ -190,7 +190,9 @@ function fakeBrowser() {
   return { cdp, effects };
 }
 
-function fakePublishing(dataDir: string) {
+async function fakePublishing(dataDir: string) {
+  const hub = await startAttachmentHub();
+  cleanups.push(hub.close);
   const bytes = Buffer.from("fake-publish-image");
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   const image = join(dataDir, "bot-lanes", "drafts", `${sha256}.png`);
@@ -232,6 +234,8 @@ function fakePublishing(dataDir: string) {
     },
   };
   return {
+    dataDir,
+    liveHub: () => ({ hub: { baseUrl: hub.baseUrl }, gateway: { baseUrl: hub.baseUrl, apiKey: "fake-lanes-key" } }),
     message: {
       ...publishMessage,
       content: { ...publishMessage.content, images: [{ kind: "path" as const, path: image, sha256 }] },
@@ -780,16 +784,14 @@ describe("P3-9 群道", () => {
       const a = h.runner.prompt(prompt("approval-click"));
       try {
         await h.waitFor((message) => message.type === "approval_request");
-        const publishing = fakePublishing(h.config.dataDir);
+        const publishing = await fakePublishing(h.config.dataDir);
         const before = Date.now();
         await Promise.all([
           h.runner.prompt(prompt("approval-open", "group-b")),
-          publishDraft(publishing.message, { dataDir: h.config.dataDir, browser: publishing.browser }).then(
-            (result) => {
-              expect(result.result).toMatchObject({ status: "ok", externalId: "1234567890abcdef12345678" });
-              expect(publishing.uploads).toHaveLength(1);
-            },
-          ),
+          publishDraft(publishing.message, publishing).then((result) => {
+            expect(result.result).toMatchObject({ status: "ok", externalId: "1234567890abcdef12345678" });
+            expect(publishing.uploads).toHaveLength(1);
+          }),
         ]);
         expect(Date.now() - before).toBeLessThan(1000);
         expect(doneIds(h.sent)).toContain("approval-open");
@@ -833,11 +835,11 @@ describe("P3-9 群道", () => {
         },
       );
       if (phase === "已建会话") await h.runner.prompt(prompt("publisher-warm"));
-      const publishing = fakePublishing(h.config.dataDir);
+      const publishing = await fakePublishing(h.config.dataDir);
       const connect = vi.spyOn(publishing.browser, "connection");
       const send = vi.spyOn(publishing.cdp, "send");
       await h.runner.pause(BotId.parse("bot-lanes"));
-      const pending = publishDraft(publishing.message, { dataDir: h.config.dataDir, browser: publishing.browser });
+      const pending = publishDraft(publishing.message, publishing);
       try {
         // 下一轮事件循环是屏障：入场拒绝只走微任务，不应等待 resume 或浏览器。
         const result = await Promise.race([pending, nextTurn().then(() => null)]);
@@ -871,8 +873,8 @@ describe("P3-9 群道", () => {
         },
       },
     );
-    const publishing = fakePublishing(h.config.dataDir);
-    const result = await publishDraft(publishing.message, { dataDir: h.config.dataDir, browser: publishing.browser });
+    const publishing = await fakePublishing(h.config.dataDir);
+    const result = await publishDraft(publishing.message, publishing);
     expect(result.result).toEqual({
       status: "ok",
       url: "https://www.xiaohongshu.com/explore/1234567890abcdef12345678",
@@ -930,8 +932,8 @@ describe("P3-9 群道", () => {
         if (++acquisitions === 2) queued.resolve();
         return pending;
       });
-      const first = fakePublishing(h.config.dataDir);
-      const second = fakePublishing(h.config.dataDir);
+      const first = await fakePublishing(h.config.dataDir);
+      const second = await fakePublishing(h.config.dataDir);
       const send = first.cdp.send;
       let navigations = 0;
       first.cdp.send = async (method, params, sessionId) => {
@@ -944,12 +946,12 @@ describe("P3-9 群道", () => {
       const secondConnect = vi.spyOn(second.browser, "connection");
       const secondSend = vi.spyOn(second.cdp, "send");
       let firstSettled = false;
-      const a = publishDraft(first.message, { dataDir: h.config.dataDir, browser: first.browser }).then((result) => {
+      const a = publishDraft(first.message, first).then((result) => {
         firstSettled = true;
         return result;
       });
       await started.promise;
-      const b = publishDraft(second.message, { dataDir: h.config.dataDir, browser: second.browser });
+      const b = publishDraft(second.message, second);
       try {
         await queued.promise;
         expect(acquisitions).toBe(2);

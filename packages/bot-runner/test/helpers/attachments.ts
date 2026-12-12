@@ -41,6 +41,10 @@ export async function startAttachmentHub() {
       );
       return;
     }
+    if (request.method === "POST" && /^\/hub\/v1\/drafts\/[^/]+\/submit$/.test(url.pathname)) {
+      response.writeHead(204).end();
+      return;
+    }
     if (request.method === "POST" && /^\/hub\/v1\/drafts\/[^/]+\/edit$/.test(url.pathname)) {
       const parts: Buffer[] = [];
       for await (const part of request) parts.push(Buffer.from(part as Uint8Array));

@@ -29,7 +29,7 @@ export type SchedulerOptions = {
  * 推到那个时刻并以旧值做条件，所以两个进程同时扫也只发一次。
  *
  * 停机期间错过的时刻不补跑：一段空窗里存在几个 cron 时刻都只跑最晚的那一个。
- * 从没触发过的（`lastFiredAt` 为空）在 `start` 时和每次扫到时都对齐到现在，新建的例行任务因此不会立刻跑一次。
+ * 新触发器从写入时刻起算。只给旧数据中没有游标的触发器补基准。
  */
 export class RoutineScheduler {
   readonly #options: SchedulerOptions;
@@ -80,12 +80,11 @@ export class RoutineScheduler {
       if (trigger.kind !== "cron" || trigger.lastFiredAt === null) continue;
       const due = dueMoment(trigger.expr, new Date(trigger.lastFiredAt), now);
       if (due === null) continue;
-      // 推得动才算这一刻归我。另一个进程抢到时它看到的已经是新值，推不动就跳过。
-      if (!(await advanceCronTrigger(this.#options.db, row.id, index, trigger, due))) continue;
-      // 停用的只推游标不跑：不这样的话重新启用时会把停用期间攒下的那一刻补跑掉。
-      // 这里看的是扫到时的状态，同一次扫描里刚自己停下的由 openRoutineRun 锁后重读再挡一道。
-      if (row.state !== "on") continue;
-      await runRoutine(this.#options, ownerId, row, due, "cron");
+      if (row.state !== "on") {
+        await advanceCronTrigger(this.#options.db, row.id, index, trigger, due);
+        continue;
+      }
+      await runRoutine(this.#options, ownerId, row, due, { index, trigger });
     }
   }
 }

@@ -1,4 +1,4 @@
-import type { AccountId, ComputerId } from "@baize/shared";
+import { PUBLISH_ATTEMPT_MS, type AccountId, type ComputerId } from "@baize/shared";
 import { log } from "../log.js";
 import type { AgentHub } from "../agent/hub.js";
 import type { AccountTokens } from "../credentials.js";
@@ -28,8 +28,6 @@ import { announceFailure, publishFailed, publishSucceeded, type SettleDeps } fro
 export const PUBLISH_INTERVAL_MS = 60_000;
 /** 同一个号隔这么久才再让电脑看一次浏览器登没登上，没登上的号不至于每轮都开一页。 */
 const LOGIN_CHECK_EVERY_MS = 5 * 60_000;
-/** 抢到之后这么久还没结论就当发的那一方没了。 */
-const STALE_AFTER_MS = 10 * 60_000;
 
 export type PublishLoopOptions = {
   readonly db: Db;
@@ -50,7 +48,7 @@ export type PublishLoopOptions = {
 
 /**
  * 到点的草稿发出去。多进程同时跑也只发一次：抢行是一条带 RETURNING 的 UPDATE。
- * 停机期间到点的不补发，启动时打回待批；抢到之后没结论的超时记失败，不重发，平台那边可能已经发出去了。
+ * 停机期间到点的不补发，启动时打回待批；已放行浏览器提交的草稿超时后保留待核实，平台可能已经收下。
  */
 export class PublishLoop {
   readonly #options: PublishLoopOptions;
@@ -90,7 +88,7 @@ export class PublishLoop {
     this.#timer = timer;
   }
 
-  /** 不等正在发的那几条：它们的结论只认还在 publishing、还是这一次认领的行，晚到了也不会写错。 */
+  /** 不等正在发的那几条，结算时会核对认领时刻。 */
   stop(): void {
     if (this.#timer !== null) clearInterval(this.#timer);
     this.#timer = null;
@@ -102,11 +100,12 @@ export class PublishLoop {
     const computerIds = this.#options.computers.deliverableComputerIds();
     const claimed = await this.#options.db.transaction(async (tx) => {
       for (const computerId of computerIds.toSorted()) await lockEnvelopeComputer(tx, computerId);
-      return claimDueDrafts(tx as unknown as Db, now, computerIds, async (claimTx, batch) => {
+      const reachable = computerIds.filter((id) => this.#options.computers.canDeliver(id));
+      return claimDueDrafts(tx, now, reachable, async (claimTx, batch) => {
         for (const one of batch) {
-          if (one.via !== "computer" || !this.#options.computers.canDeliver(one.computerId)) continue;
+          if (one.via !== "computer") continue;
           const publisher = publisherFor(one.draft.platform, "computer");
-          await enqueueDownlink(claimTx, one.computerId, {
+          const queued = await enqueueDownlink(claimTx, one.computerId, {
             type: "publish_draft",
             draftId: one.draft.id,
             botId: one.draft.botId,
@@ -115,6 +114,7 @@ export class PublishLoop {
             content: one.draft.content,
             attempt: one.claimedAt.toISOString(),
           });
+          if (!queued) throw new Error(`草稿 ${one.draft.id} 的发布指令未入队`);
         }
       });
     });
@@ -138,7 +138,7 @@ export class PublishLoop {
   }
 
   async #failStale(now: Date): Promise<void> {
-    for (const stale of await failStaleDrafts(this.#options.db, new Date(now.getTime() - STALE_AFTER_MS))) {
+    for (const stale of await failStaleDrafts(this.#options.db, new Date(now.getTime() - PUBLISH_ATTEMPT_MS))) {
       await announceFailure(this.#deps, stale);
     }
   }

@@ -651,6 +651,7 @@ function showNotice(notice: DesktopNotice): void {
     result: "白泽做完了",
     stuck: "白泽卡住了",
     failed: "白泽没办成",
+    unconfirmed: "发布结果待核实",
   };
   const notification = new Notification({
     title: titles[notice.kind],

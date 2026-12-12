@@ -147,6 +147,14 @@ function editByBot(job: ContentJob, draftId: DraftId, content: DraftContent): vo
   job.agent.send({ type: "draft_edit", runId: job.runId, botId: job.botId, groupId: job.groupId, draftId, content });
 }
 
+function submitThroughHub(job: ContentJob, draftId: DraftId, attempt: string) {
+  return fetch(`${job.config.hub.baseUrl}/drafts/${draftId}/submit`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${job.config.modelGateway.apiKey}`, "content-type": "application/json" },
+    body: JSON.stringify({ attempt }),
+  });
+}
+
 /** Bot 在 run 里经中枢改稿，lane 是这次 run 所在车道的围栏头。 */
 async function editThroughHub(
   job: ContentJob,
@@ -1289,6 +1297,77 @@ describe("小红书走电脑", () => {
     expect(page.publications.map((publication) => publication.url)).toEqual([
       "https://github.com/baize/demo/issues/101",
     ]);
+  });
+
+  it("电脑发布的认领已超时，即使还没扫到超时也不能提交", async () => {
+    const s = await stack();
+    const server = await s.serve();
+    const job = await jobOn(s, server, [X_WEB]);
+    const spec = specOf(accountOf(job, "x"), tweet("滞留的稿子"));
+    await createApproved(job, spec);
+    await server.server.publisher.tick();
+    const claim = await job.agent.expect("publish_draft");
+    const expired = new Date(Date.parse(claim.attempt) - 11 * MINUTE);
+    await s.database.db.update(drafts).set({ claimedAt: expired }).where(eq(drafts.id, spec.draftId));
+    expect((await submitThroughHub(job, spec.draftId, expired.toISOString())).status).toBe(409);
+    expect((await draftOnPage(job, spec.draftId)).draft.status).toBe("publishing");
+  });
+
+  it("提交放行后浏览器报错，保留原稿并提示先核实平台", async () => {
+    const s = await stack();
+    const server = await s.serve();
+    const job = await jobOn(s, server, [X_WEB]);
+    const spec = specOf(accountOf(job, "x"), tweet("提交后断线"));
+    await createApproved(job, spec);
+    await server.server.publisher.tick();
+    const claim = await job.agent.expect("publish_draft");
+    await nextOf(job.push, "draft_updated");
+    expect((await submitThroughHub(job, spec.draftId, claim.attempt)).status).toBe(204);
+    expect((await editThroughHub(job, job, spec.draftId, tweet("正在提交"))).status).toBe(409);
+    job.agent.send({
+      type: "publish_result",
+      draftId: spec.draftId,
+      attempt: claim.attempt,
+      result: { status: "failed", reason: "page_changed", detail: "找不到平台回执" },
+    });
+    expect((await nextOf(job.push, "draft_updated")).draft).toMatchObject({ status: "unconfirmed", failure: null });
+    expect((await nextOf(job.push, "notify")).notice.text).toContain("核实");
+  });
+
+  it("浏览器提交只放行当前认领一次，已放行却没结果的标为待核实，迟到的成功能对账", async () => {
+    const s = await stack();
+    let offset = 0;
+    const server = await s.serve(() => new Date(Date.now() + offset));
+    const job = await jobOn(s, server, [X_WEB]);
+    const spec = specOf(accountOf(job, "x"), tweet("排队的稿子"));
+    await createApproved(job, spec);
+    await server.server.publisher.tick();
+    const claim = await job.agent.expect("publish_draft");
+    await nextOf(job.push, "draft_updated");
+    const submit = (attempt: string) => submitThroughHub(job, spec.draftId, attempt);
+    expect((await submit(new Date(0).toISOString())).status, "别次认领不能提交").toBe(409);
+    const attempts = await Promise.all([submit(claim.attempt), submit(claim.attempt)]);
+    expect(attempts.map((res) => res.status).toSorted()).toEqual([204, 409]);
+    offset = 11 * MINUTE;
+    await server.server.publisher.tick();
+    expect((await nextOf(job.push, "draft_updated")).draft.status).toBe("unconfirmed");
+    const { notice } = await nextOf(job.push, "notify");
+    expect(notice.kind, "通知标题也不能断言发布失败").toBe("unconfirmed");
+    expect(notice.text).toContain("核实");
+    expect(notice.text).not.toContain("没发出去");
+    expect((await submit(claim.attempt)).status).toBe(409);
+    const edit = await editThroughHub(job, job, spec.draftId, tweet("迟到的回执不能被改稿挤掉"));
+    expect(edit.status, "待核实期间保留原稿等回执").toBe(409);
+    expect((await job.client.post(`/api/drafts/${spec.draftId}`, { decision: "approve" })).status).toBe(409);
+    job.agent.send({
+      type: "publish_result",
+      draftId: spec.draftId,
+      attempt: claim.attempt,
+      result: { status: "ok", url: X_HOME, externalId: null },
+    });
+    await nextOf(job.push, "publication_created");
+    expect((await nextOf(job.push, "draft_updated")).draft.status).toBe("published");
+    expect((await draftOnPage(job, spec.draftId)).page.publications).toHaveLength(1);
   });
 
   it("超时记失败、改稿重批再被抢，旧那次的 failed 和 ok 晚到都不改新那次", async () => {

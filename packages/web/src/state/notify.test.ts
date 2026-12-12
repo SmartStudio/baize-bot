@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Notice, Settings } from "@baize/shared";
-import { notifyNotice } from "./notify.js";
+import { noticeTarget, notifyNotice } from "./notify.js";
 
 const settings = Settings.parse({ theme: "system", notify: true, dndFrom: "22:00", dndTo: "08:00", budget: null });
 const notice = Notice.parse({
@@ -61,6 +61,19 @@ describe("系统通知", () => {
     notifyNotice({ ...notice, kind: "failed", text: "小红书的登录窗口出错", groupId: null }, settings, () => undefined);
 
     expect(notification).toHaveBeenCalledWith("没办成", { body: "小红书的登录窗口出错" });
+  });
+
+  it("待核实的发布单独提示，点通知回到原群", () => {
+    const notification = vi.fn();
+    Object.defineProperty(notification, "permission", { value: "granted" });
+    vi.stubGlobal("Notification", notification);
+    vi.stubGlobal("window", { location: { pathname: "/" } });
+    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0" });
+
+    const pending = { ...notice, kind: "unconfirmed" as const, text: "请先去平台查看是否发出" };
+    notifyNotice(pending, settings, () => undefined);
+    expect(notification).toHaveBeenCalledWith("发布结果待核实", { body: pending.text });
+    expect(noticeTarget(pending).path).toBe("/g/grp_service");
   });
 
   it("关闭通知设置时不显示", () => {

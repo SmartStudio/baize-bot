@@ -254,6 +254,27 @@ describe("上下文里的卡写结论", () => {
     }
   });
 
+  it("浏览器提交中和结果待核实的草稿都能进入下次对话，仍可等到最终结果", async () => {
+    const job = await contentJob(server, database.db, [{ platform: "x", via: "computer", handle: "baize_x" }]);
+    try {
+      const [account] = job.accounts;
+      if (account === undefined) throw new Error("没挂上账号");
+      for (const status of ["submitting", "unconfirmed"]) {
+        const draft = await createDraft(job, specOf(account, tweet(status)));
+        await database.sql`UPDATE drafts SET status = ${status} WHERE id = ${draft.id}`;
+      }
+      await say(job.client, job.groupId, "确认一下两条稿件");
+      const prompt = await nextPrompt(job.agent);
+      expect(lines(prompt).slice(1)).toEqual([
+        { from: "系统", text: "小内起草的草稿「submitting」（X），正在发" },
+        { from: "系统", text: "小内起草的草稿「unconfirmed」（X），发布结果待核实，请先去平台查看，避免重复发布" },
+      ]);
+      expect(settledOnly(prompt).slice(1)).toEqual([false, false]);
+    } finally {
+      job.close();
+    }
+  });
+
   it("草稿卡、方案卡、skill 卡按卡上现在的状态各写一句，四张草稿卡加两张计划卡查询次数不随卡数变", async () => {
     const job = await contentJob(server, database.db, [
       { platform: "x", handle: "baize_x", token: "x-unit" },

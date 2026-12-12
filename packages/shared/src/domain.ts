@@ -741,7 +741,18 @@ export const ComputerPublishFailure = PublishFailureReason.extract([
 ]);
 export type ComputerPublishFailure = z.infer<typeof ComputerPublishFailure>;
 
-export const DraftStatus = z.enum(["pending", "approved", "publishing", "published", "returned", "failed"]);
+export const PUBLISH_ATTEMPT_MS = 10 * 60_000;
+export const DraftSubmitRequest = z.object({ attempt: Timestamp });
+export const DraftStatus = z.enum([
+  "pending",
+  "approved",
+  "publishing",
+  "submitting",
+  "unconfirmed",
+  "published",
+  "returned",
+  "failed",
+]);
 export type DraftStatus = z.infer<typeof DraftStatus>;
 export const DraftKind = z.enum(["post", "reply"]);
 export type DraftKind = z.infer<typeof DraftKind>;
@@ -849,7 +860,7 @@ export const Publication = z.object({
 export type Publication = z.infer<typeof Publication>;
 
 /** stuck 专给电脑掉线：每人一条、不在线时暂存。别的「没办成、要你处理」用 failed，照普通通知走。 */
-export const NotifyKind = z.enum(["confirm", "result", "stuck", "failed"]);
+export const NotifyKind = z.enum(["confirm", "result", "stuck", "failed", "unconfirmed"]);
 export type NotifyKind = z.infer<typeof NotifyKind>;
 export const Notice = z
   .object({ kind: NotifyKind, text: z.string().min(1).max(200), groupId: GroupId.nullable(), at: Timestamp })

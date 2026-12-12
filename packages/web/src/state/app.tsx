@@ -1050,9 +1050,10 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       const scheme = window.location.protocol === "https:" ? "wss" : "ws";
       socket = new WebSocket(`${scheme}://${window.location.host}/api/ws`);
       socket.addEventListener("open", () => {
+        const recovering = hasConnected || failures > 0;
         failures = 0;
         put({ type: "push_link", link: "open" });
-        if (hasConnected) {
+        if (recovering) {
           put({ type: "push_reconnected", seq: nextSeq() });
           refreshPendingCounts();
           recoverLogins(null, "lapsed");

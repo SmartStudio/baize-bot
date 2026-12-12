@@ -298,7 +298,8 @@ export const publishDraft = (id: string): Outcome<{ draft: Draft; publication: P
 export const reviseDraft = (id: string, text: string): Outcome<Draft> => {
   const draft = drafts.get(id);
   if (draft === undefined) return { ok: false, status: 404, error: "没有这条草稿" };
-  if (draft.status === "publishing" || draft.status === "published") {
+  if (draft.status === "unconfirmed") return { ok: false, status: 409, error: "发布结果待核实，请先去平台查看" };
+  if (draft.status === "publishing" || draft.status === "submitting" || draft.status === "published") {
     return { ok: false, status: 409, error: "已经在发或发出的草稿不能改" };
   }
   const reopened = draft.status === "approved" && text !== draft.content.text;

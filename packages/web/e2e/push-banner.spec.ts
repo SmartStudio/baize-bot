@@ -20,6 +20,29 @@ const postMissed = async (page: Page, text: string) => {
   expect(posted.status(), "断线时服务端多了一条推不过来的消息").toBe(204);
 };
 
+test("初次推送握手失败后首次连上会补拉群历史", async ({ page }) => {
+  const MISSED = "历史载入后、首次连上前的消息";
+  let historyRequests = 0;
+  page.on("request", (request) => {
+    if (request.method() === "GET" && request.url().includes("/api/groups/grp_sales/messages")) historyRequests += 1;
+  });
+
+  await refusePush(page, true);
+  await login(page);
+  await openBot(page, "小销");
+  const list = page.getByTestId("message-list");
+  await expect(list.getByTestId("message"), "初始群历史已载入").not.toHaveCount(0);
+  const loadedRequests = historyRequests;
+  await expect(page.getByTestId("push-banner"), "握手一直失败时提示推送断线").toBeVisible();
+
+  await postMissed(page, MISSED);
+  await expect(list.locator("[data-kind=user]", { hasText: MISSED }), "握手失败期间收不到这条推送").toHaveCount(0);
+
+  await refusePush(page, false);
+  await expect(list.locator("[data-kind=user]", { hasText: MISSED }), "首次成功连接后补拉出漏掉的消息").toHaveCount(1);
+  expect(historyRequests, "首次恢复会再拉一次群历史").toBe(loadedRequests + 1);
+});
+
 test("推送断线超过宽限期，顶上说连不上、正在重试；连回来提示消失，断线期间的消息补拉出来", async ({ page }) => {
   const MISSED = "推送断着的时候别的窗口说的话";
   await login(page);
