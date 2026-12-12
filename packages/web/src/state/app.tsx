@@ -31,6 +31,7 @@ import {
   type LiveId,
   type Message,
   type MessageId,
+  type MetricSource,
   type Preference,
   type HintRequest,
   type PokerActRequest,
@@ -92,6 +93,10 @@ export type AppActions = {
   updateBot: (botId: BotId, draft: BotDraft) => Promise<void>;
   setChecklist: (task: TopicTask, checklist: ChecklistItem[]) => Promise<void>;
   setTaskGoal: (task: TopicTask, goal: ProjectGoal | null) => Promise<void>;
+  setMetricSources: (
+    task: TopicTask,
+    patch: { metricSources: MetricSource[]; goal?: ProjectGoal | null },
+  ) => Promise<void>;
   // 只重读群列表认回这张任务卡，不重发写入。
   reloadTask: (task: TaskId) => Promise<void>;
   // after 是推送最近一次重连的号：在途那趟发得比它早，回来后要补拉一次。
@@ -520,6 +525,10 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       ),
       setTaskGoal: signedIn((scope, task: TopicTask, goal: ProjectGoal | null) =>
         taskPushes.save(scope, task, { goal }),
+      ),
+      setMetricSources: signedIn(
+        (scope, task: TopicTask, patch: { metricSources: MetricSource[]; goal?: ProjectGoal | null }) =>
+          taskPushes.save(scope, task, patch),
       ),
       reloadTask: signedIn((scope, task: TaskId) => taskPushes.confirm(scope, task)),
       loadMessages: signedIn((scope, groupId: GroupId, after: Seq) =>

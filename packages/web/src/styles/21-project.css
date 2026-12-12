@@ -91,6 +91,118 @@
   color: var(--fg-3);
 }
 
+.project-metrics-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  margin-top: var(--space-4);
+}
+
+.project-metrics-wrap .project-metrics {
+  margin: 0;
+}
+
+.project-metrics-controls {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  align-items: flex-start;
+}
+
+.project-metric-add {
+  display: inline-flex;
+  gap: var(--space-2);
+  align-items: center;
+  padding: 0;
+  color: var(--fg-3);
+}
+
+.project-metric-add:hover:not(:disabled) {
+  color: var(--fg-1);
+}
+
+.project-metric-cap {
+  color: var(--fg-4);
+  font: var(--type-caption);
+}
+
+.project-metric-actions {
+  display: inline-flex;
+  gap: var(--space-4);
+  align-items: baseline;
+}
+
+.project-metric-action {
+  color: var(--fg-3);
+}
+
+.project-metric-action:hover:not(:disabled) {
+  color: var(--fg-1);
+}
+
+.project-metric-remove:hover:not(:disabled) {
+  color: var(--danger);
+}
+
+.project-metric-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  align-items: flex-start;
+  width: 100%;
+  max-width: 100%;
+  padding: var(--space-4);
+  border: 1px solid var(--border-1);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+}
+
+.project-metric-form .field {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.project-metric-form .field input {
+  width: 11rem;
+  max-width: 100%;
+}
+
+.project-metric-form select {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.project-metric-form-actions {
+  display: flex;
+  flex-basis: 100%;
+  gap: var(--space-3);
+  align-items: center;
+}
+
+.project-metric-form-actions .primary-button,
+.project-metric-form-actions .ghost-button {
+  height: var(--control-h-sm);
+  padding: 0 var(--space-5);
+  font: var(--type-caption);
+}
+
+.project-metric-no-account {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: center;
+  min-height: var(--control-h-md);
+  color: var(--fg-3);
+  font: var(--type-caption);
+}
+
+.project-metric-error {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--danger);
+  font: var(--type-caption);
+}
+
 .project-actions {
   display: flex;
   flex-wrap: wrap;

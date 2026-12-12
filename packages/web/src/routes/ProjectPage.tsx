@@ -12,13 +12,15 @@ import {
   Users,
 } from "lucide-react";
 import {
-  UNREAD_METRIC,
+  type Account,
   type Bot,
   type BotId,
   type GroupId,
   type Message,
   type ProjectResponse,
   type ProjectTurn,
+  type TaskId,
+  type TopicTask,
 } from "@baize/shared";
 import { ArchiveGroup } from "../components/ArchiveGroup.js";
 import { BotAvatar } from "../components/BotAvatar.js";
@@ -32,14 +34,14 @@ import { byCreatedAt } from "../state/order.js";
 import { getDraftVersion, setDraft, useComposerDraft } from "../state/composer-drafts.js";
 import { ComposerTextarea } from "../components/ComposerTextarea.js";
 import { dueTextOf } from "../components/TaskCard.js";
+import { ProjectMetrics } from "../components/ProjectMetrics.js";
+import type { MetricSourcesPatch } from "../components/metricSources.js";
 import {
   goalBarValue,
   goalProgressOf,
   goalText,
   UNREAD_TEXT,
-  metricNameOf,
   numberText,
-  weekDeltaOf,
   weekDeltaText,
   type Project,
 } from "../state/project.js";
@@ -143,6 +145,7 @@ type Props = {
   project: Project;
   conversation: Team;
   bots: Record<BotId, Bot>;
+  accounts: readonly Account[];
   messages: readonly Message[];
   lookup: BotLookup;
   cards: Cards;
@@ -150,6 +153,9 @@ type Props = {
   onDecide: PendingProps["onDecide"];
   onOpenGroup: (groupId: GroupId) => void;
   onArchive: (groupId: GroupId) => Promise<unknown>;
+  onUpdateMetrics: (task: TopicTask, patch: MetricSourcesPatch) => Promise<void>;
+  onReloadTask: (taskId: TaskId) => Promise<void>;
+  onLoadAccounts: () => Promise<void>;
   onOpenAccounts: () => void;
 };
 
@@ -157,6 +163,7 @@ export const ProjectPage = ({
   project,
   conversation,
   bots,
+  accounts,
   messages,
   lookup,
   cards,
@@ -164,6 +171,9 @@ export const ProjectPage = ({
   onDecide,
   onOpenGroup,
   onArchive,
+  onUpdateMetrics,
+  onReloadTask,
+  onLoadAccounts,
   onOpenAccounts,
 }: Props) => {
   const { status, data, error, refresh } = project;
@@ -273,44 +283,16 @@ export const ProjectPage = ({
                 </span>
               ) : null}
             </div>
-            {task.metricSources.length === 0 ? null : (
-              <ul className="project-metrics" data-testid="project-metrics">
-                {task.metricSources.map((source, index) => {
-                  const reading = task.metrics[index];
-                  const metric = reading?.metric ?? UNREAD_METRIC;
-                  const week = metric.kind === "read" ? weekDeltaText(weekDeltaOf(metric, now)) : null;
-                  return (
-                    <li key={reading?.key ?? index} data-testid="project-metric">
-                      <span className="project-metric-name">
-                        {metricNameOf(source)}
-                        {reading !== undefined && reading.key === task.goal?.metric ? (
-                          <span className="project-metric-goal">目标</span>
-                        ) : null}
-                      </span>
-                      {metric.kind === "unread" ? (
-                        <span>{UNREAD_TEXT}</span>
-                      ) : (
-                        <>
-                          <b>{numberText(metric.current)}</b>
-                          {week === null ? null : <span className="project-up">{week}</span>}
-                          <span>读于 {dueTextOf(metric.sampledAt)}</span>
-                        </>
-                      )}
-                      {reading?.account === "disconnected" ? (
-                        <button
-                          type="button"
-                          className="link-button"
-                          data-testid="project-metric-connect"
-                          onClick={onOpenAccounts}
-                        >
-                          账号没连上，去连接
-                        </button>
-                      ) : null}
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
+            <ProjectMetrics
+              key={task.id}
+              task={task}
+              accounts={accounts}
+              now={now}
+              onSave={(patch) => onUpdateMetrics(task, patch)}
+              onReload={() => onReloadTask(task.id)}
+              onLoadAccounts={onLoadAccounts}
+              onOpenAccounts={onOpenAccounts}
+            />
           </div>
           <div className="project-actions">
             <button

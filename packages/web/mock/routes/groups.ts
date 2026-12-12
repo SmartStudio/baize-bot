@@ -106,7 +106,7 @@ export const groupRoutes: Route = async ({ req, res, url, path, method, push }) 
     const parsed = UpdateTaskRequest.safeParse(await readBody(req));
     const current = tasks.get(taskId);
     if (current === undefined) send(res, 404, { error: "没有这个任务" });
-    else if (!parsed.success) send(res, 400, { error: "任务字段不对" });
+    else if (!parsed.success) send(res, 400, { error: parsed.error.issues[0]?.message ?? "任务字段不对" });
     else {
       const patch = patchOf(current, parsed.data);
       const next = goalMetricAttached(current, patch) ? writeTask(taskId, defined(patch)) : "goal_metric_missing";

@@ -79,7 +79,11 @@ const GoalEditor = ({ task, saving, onEditing, onRefreshFailed }: GoalEditorProp
   const { actions } = useApp();
   const [draft, setDraft] = useState(() => draftOf(task));
   const [error, setError] = useState<string | null>(null);
-  const switched = switchedNameOf(task, draft.metric);
+  const selectedMetric =
+    draft.metric !== null && task.metricSources.some((source) => metricKeyOf(source) === draft.metric)
+      ? draft.metric
+      : null;
+  const switched = switchedNameOf(task, selectedMetric);
   const save = async (goal: ProjectGoal | null) => {
     onEditing("saving");
     setError(null);
@@ -98,7 +102,7 @@ const GoalEditor = ({ task, saving, onEditing, onRefreshFailed }: GoalEditorProp
   };
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    const parsed = parseGoal(draft);
+    const parsed = parseGoal({ ...draft, metric: selectedMetric });
     if ("error" in parsed) setError(parsed.error);
     else void save(parsed.goal);
   };
@@ -144,7 +148,7 @@ const GoalEditor = ({ task, saving, onEditing, onRefreshFailed }: GoalEditorProp
           <select
             data-testid="task-goal-metric"
             disabled={saving}
-            value={draft.metric ?? ""}
+            value={selectedMetric ?? ""}
             onChange={(event) => setDraft({ ...draft, metric: event.target.value === "" ? null : event.target.value })}
           >
             {task.metricSources.map((source) => (
