@@ -336,6 +336,14 @@ const ROUTINE_BOUNDARY_NOTES: Readonly<Record<RoutineBoundary, string | null>> =
   draft: null,
 };
 
+/** 用户当面发的消息排在队友、例行和牌桌前面，不打断已经在跑的 run。 */
+const PROMPT_PRIORITY: Readonly<Record<PromptMessage["origin"]["kind"], number>> = {
+  user: 1,
+  bot: 0,
+  routine: 0,
+  table: 0,
+};
+
 // 群标签之后先放任务卡：它是这一轮的目标，上下文和当前这条都是围着它说的。放末尾的话
 // 群里的闲聊会把它挤远，模型更容易照着最后几句走。
 function composePrompt(
@@ -1210,15 +1218,19 @@ export function createRunner(config: RunnerConfig): Runner {
       bot.lanes.set(message.groupId, lane);
     }
     const target = lane;
-    return target.queue.enqueue(message, async () => {
-      await ready;
-      try {
-        await runOne(bot, target, message);
-      } catch (error) {
-        fail("runner_failed", `run ${message.runId} 跑失败：${String(error)}`, message.groupId);
-        finishWithoutRun(message);
-      }
-    });
+    return target.queue.enqueue(
+      message,
+      async () => {
+        await ready;
+        try {
+          await runOne(bot, target, message);
+        } catch (error) {
+          fail("runner_failed", `run ${message.runId} 跑失败：${String(error)}`, message.groupId);
+          finishWithoutRun(message);
+        }
+      },
+      { priority: PROMPT_PRIORITY[message.origin.kind] },
+    );
   };
 
   const scheduleReconcile = (bot: BotRuntime): void => {
