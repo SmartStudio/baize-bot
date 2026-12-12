@@ -1,6 +1,7 @@
 import {
   Bot,
   BotId,
+  DEFAULT_TIMEZONE,
   Group,
   Message,
   Routine,
@@ -393,6 +394,7 @@ export const reseed = (): void => {
       name: "每日工单早报",
       instruction: "汇总昨天的新工单，按紧急度排序，发我一份摘要。标准问题直接按话术回复；退款、改交期停下来等我。",
       triggers: [{ kind: "cron", expr: "0 9 * * 1-5" }],
+      timezone: DEFAULT_TIMEZONE,
       onFailure: "stop_and_tell",
       groupId: null,
       purpose: "plan",

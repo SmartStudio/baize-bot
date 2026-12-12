@@ -423,3 +423,49 @@ test("日常例行能换给名下任何 Bot；控制面不让换时编辑器说�
   await expect(row(page, "每日工单早报").getByTestId("routine-bot")).toHaveText("主助理");
   await expect(section(page, "日常").getByTestId("routine-row"), "还在日常里").toHaveText(/每日工单早报/);
 });
+
+test("例行详情可以切换时区，列表和刷新后保留新时区", async ({ page }) => {
+  await login(page);
+  await page.getByTestId("routines-nav").click();
+  await expect(row(page, "每日工单早报").getByTestId("routine-row-timezone")).toHaveText("Asia/Shanghai");
+
+  await row(page, "每日工单早报").getByTestId("routine-open").click();
+  const tzPicker = page.getByTestId("routine-timezone");
+  await expect(tzPicker).toHaveValue("Asia/Shanghai");
+
+  const saved = patchOf(page);
+  await tzPicker.selectOption("America/New_York");
+  const response = await saved;
+  expect(response.request().postDataJSON()).toEqual({ timezone: "America/New_York" });
+  expect(response.status()).toBe(200);
+  await expect(tzPicker).toHaveValue("America/New_York");
+
+  await page.getByTestId("routine-back").click();
+  await expect(row(page, "每日工单早报").getByTestId("routine-row-timezone")).toHaveText("America/New_York");
+
+  await page.reload();
+  await page.getByTestId("routines-nav").click();
+  await expect(row(page, "每日工单早报").getByTestId("routine-row-timezone")).toHaveText("America/New_York");
+});
+
+test.describe("浏览器在美东时区时，确认卡默认跟随浏览器时区", () => {
+  test.use({ timezoneId: "America/New_York" });
+
+  test("确认卡默认选 America/New_York，也能改成其他时区后加上", async ({ page }) => {
+    await login(page);
+    await seedOffer(page, { name: "美东周报" });
+    const card = todayOffer(page).getByTestId("routine-offer");
+    const select = card.getByTestId("routine-offer-timezone-select");
+    await expect(select).toHaveValue("America/New_York");
+
+    const decided = page.waitForRequest(
+      (req) => req.method() === "POST" && /\/api\/messages\/[^/]+\/routine-offer$/.test(new URL(req.url()).pathname),
+    );
+    await select.selectOption("UTC");
+    await card.getByTestId("routine-offer-add").click();
+    expect((await decided).postDataJSON()).toEqual({ decision: "add", timezone: "UTC" });
+
+    await page.getByTestId("routines-nav").click();
+    await expect(row(page, "美东周报").getByTestId("routine-row-timezone")).toHaveText("UTC");
+  });
+});

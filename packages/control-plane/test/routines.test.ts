@@ -17,11 +17,13 @@ import {
 } from "@baize/shared";
 import { randomUUID } from "node:crypto";
 import type { TransactionSql } from "postgres";
+import { inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as schema from "../src/db/schema.js";
 import type { StoredTrigger } from "../src/db/schema.js";
-import { EXECUTOR_DELETED_NOTE, advanceCronTrigger } from "../src/repo/routines.js";
+import { EXECUTOR_DELETED_NOTE, advanceCronTrigger, type RoutineRow } from "../src/repo/routines.js";
+import { getToday, nextRoutineAt } from "../src/repo/today.js";
 import { lockOwner, shareBotRunsLock } from "../src/repo/runs.js";
 import { connect, type Db, type Sql } from "../src/db/client.js";
 import { databaseUrl } from "../src/env.js";
@@ -3128,3 +3130,207 @@ async function holdOwnerExclusive(db: Db, ownerId: UserId): Promise<{ release: (
     },
   };
 }
+
+describe("例行任务时区", () => {
+  it("创建与修改支持 IANA 时区，默认 Asia/Shanghai，非法时区返回 400", async () => {
+    const owner = await ownerWithBot();
+
+    const defaultRoutine = await makeRoutine(owner, { name: "默认时区" });
+    expect(defaultRoutine.timezone).toBe("Asia/Shanghai");
+
+    const nyRoutine = await makeRoutine(owner, { name: "美东早报", timezone: "America/New_York" });
+    expect(nyRoutine.timezone).toBe("America/New_York");
+
+    const listed = await allRoutines(owner.client);
+    expect(listed.map((item) => [item.id, item.timezone])).toEqual([
+      [defaultRoutine.id, "Asia/Shanghai"],
+      [nyRoutine.id, "America/New_York"],
+    ]);
+
+    const perBot = RoutineListResponse.parse(
+      await (await owner.client.get(`/api/bots/${owner.botId}/routines`)).json(),
+    ).items;
+    expect(perBot.map((item) => [item.id, item.timezone])).toEqual([
+      [defaultRoutine.id, "Asia/Shanghai"],
+      [nyRoutine.id, "America/New_York"],
+    ]);
+
+    const stored = await database.sql<{ timezone: string }[]>`
+      SELECT timezone FROM routines WHERE id = ${nyRoutine.id}
+    `;
+    expect(stored[0]?.timezone).toBe("America/New_York");
+
+    for (const bad of ["Invalid/Zone", "", "+05:30", "-08:00"]) {
+      const rejected = await owner.client.post(`/api/bots/${owner.botId}/routines`, {
+        name: "非法时区",
+        instruction: "汇总",
+        triggers: [{ kind: "cron", expr: "0 9 * * *" }],
+        onFailure: "stop_and_tell",
+        timezone: bad,
+      });
+      expect(rejected.status, `创建非法时区 ${JSON.stringify(bad)}`).toBe(400);
+    }
+
+    const patched = await owner.client.patch(`/api/routines/${nyRoutine.id}`, { timezone: "UTC" });
+    expect(patched.status).toBe(200);
+    expect(RoutineResponse.parse(await patched.json()).routine.timezone).toBe("UTC");
+    const afterPatch = await database.sql<{ timezone: string }[]>`
+      SELECT timezone FROM routines WHERE id = ${nyRoutine.id}
+    `;
+    expect(afterPatch[0]?.timezone).toBe("UTC");
+
+    for (const bad of ["Invalid/Zone", "+05:30"]) {
+      const badPatch = await owner.client.patch(`/api/routines/${nyRoutine.id}`, { timezone: bad });
+      expect(badPatch.status, `修改非法时区 ${JSON.stringify(bad)}`).toBe(400);
+    }
+    const unchanged = await database.sql<{ timezone: string }[]>`
+      SELECT timezone FROM routines WHERE id = ${nyRoutine.id}
+    `;
+    expect(unchanged[0]?.timezone).toBe("UTC");
+  });
+
+  it("调度器严格按每条例行的 timezone 触发 cron", async () => {
+    let localClock = new Date("2030-01-01T00:30:00.000Z");
+    const live = await startTestServer(database.db, {}, { now: () => localClock, intervalMs: 60 * 60 * 1000 });
+    try {
+      const user = await makeUser(database.db);
+      const computer = await makeComputer(database.db, user.id);
+      const client = live.client();
+      expect((await client.login(user.email, PASSWORD)).status).toBe(200);
+      const bot = CreateBotResponse.parse(await (await client.post("/api/bots", { name: "时区小服" })).json());
+      const owner: Owner = {
+        client,
+        computer,
+        email: user.email,
+        groupId: bot.group.id,
+        botId: bot.bot.id,
+      };
+
+      const sh = await makeRoutine(owner, {
+        name: "上海九点",
+        triggers: [{ kind: "cron", expr: "0 9 * * *" }],
+        timezone: "Asia/Shanghai",
+      });
+      const utc = await makeRoutine(owner, {
+        name: "UTC九点",
+        triggers: [{ kind: "cron", expr: "0 9 * * *" }],
+        timezone: "UTC",
+      });
+      const ny = await makeRoutine(owner, {
+        name: "纽约九点",
+        triggers: [{ kind: "cron", expr: "0 9 * * *" }],
+        timezone: "America/New_York",
+      });
+
+      await live.server.routines.tick();
+      expect(await runsOf(sh.id)).toHaveLength(0);
+      expect(await runsOf(utc.id)).toHaveLength(0);
+      expect(await runsOf(ny.id)).toHaveLength(0);
+
+      localClock = new Date("2030-01-01T01:00:30.000Z");
+      await live.server.routines.tick();
+      expect((await runsOf(sh.id)).map((run) => new Date(run.started_at).toISOString())).toEqual([
+        "2030-01-01T01:00:00.000Z",
+      ]);
+      expect(await runsOf(utc.id)).toHaveLength(0);
+      expect(await runsOf(ny.id)).toHaveLength(0);
+
+      localClock = new Date("2030-01-01T09:00:30.000Z");
+      await live.server.routines.tick();
+      expect(await runsOf(sh.id)).toHaveLength(1);
+      expect((await runsOf(utc.id)).map((run) => new Date(run.started_at).toISOString())).toEqual([
+        "2030-01-01T09:00:00.000Z",
+      ]);
+      expect(await runsOf(ny.id)).toHaveLength(0);
+
+      localClock = new Date("2030-01-01T14:00:30.000Z");
+      await live.server.routines.tick();
+      expect(await runsOf(sh.id)).toHaveLength(1);
+      expect(await runsOf(utc.id)).toHaveLength(1);
+      expect((await runsOf(ny.id)).map((run) => new Date(run.started_at).toISOString())).toEqual([
+        "2030-01-01T14:00:00.000Z",
+      ]);
+    } finally {
+      await live.close();
+    }
+  });
+
+  it("修改时区会重置 cron 游标到当前时刻，不会把新时区已过去的旧点补跑出来", async () => {
+    let localClock = new Date("2030-01-01T00:30:00.000Z");
+    const live = await startTestServer(database.db, {}, { now: () => localClock, intervalMs: 60 * 60 * 1000 });
+    try {
+      const user = await makeUser(database.db);
+      const computer = await makeComputer(database.db, user.id);
+      const client = live.client();
+      expect((await client.login(user.email, PASSWORD)).status).toBe(200);
+      const bot = CreateBotResponse.parse(await (await client.post("/api/bots", { name: "切时区" })).json());
+      const owner: Owner = {
+        client,
+        computer,
+        email: user.email,
+        groupId: bot.group.id,
+        botId: bot.bot.id,
+      };
+
+      const routine = await makeRoutine(owner, {
+        name: "切时区早报",
+        triggers: [{ kind: "cron", expr: "0 9 * * *" }],
+        timezone: "Asia/Shanghai",
+      });
+
+      localClock = new Date("2030-01-01T01:00:30.000Z");
+      await live.server.routines.tick();
+      expect(await runsOf(routine.id)).toHaveLength(1);
+
+      localClock = new Date("2030-01-01T15:00:00.000Z");
+      expect((await client.patch(`/api/routines/${routine.id}`, { timezone: "America/New_York" })).status).toBe(200);
+      await live.server.routines.tick();
+      expect(await runsOf(routine.id), "切换时区后 14:00Z 的旧点不补跑").toHaveLength(1);
+
+      localClock = new Date("2030-01-02T14:00:30.000Z");
+      await live.server.routines.tick();
+      expect((await runsOf(routine.id)).map((run) => new Date(run.started_at).toISOString())).toEqual([
+        "2030-01-01T01:00:00.000Z",
+        "2030-01-02T14:00:00.000Z",
+      ]);
+    } finally {
+      await live.close();
+    }
+  });
+
+  it("today.ts 的 nextRoutineAt 与 getToday 按例行时区计算下次运行时间", async () => {
+    const owner = await ownerWithBot();
+    const sh = await makeRoutine(owner, {
+      name: "上海上首页",
+      triggers: [{ kind: "cron", expr: "0 9 * * *" }],
+      timezone: "Asia/Shanghai",
+      onToday: true,
+    });
+    const ny = await makeRoutine(owner, {
+      name: "纽约上首页",
+      triggers: [{ kind: "cron", expr: "0 9 * * *" }],
+      timezone: "America/New_York",
+      onToday: true,
+    });
+
+    const rows: RoutineRow[] = await database.db
+      .select()
+      .from(schema.routines)
+      .where(inArray(schema.routines.id, [sh.id, ny.id]));
+    const at = new Date("2030-01-01T00:00:00.000Z");
+    const shRow = rows.find((row) => row.id === sh.id);
+    const nyRow = rows.find((row) => row.id === ny.id);
+    expect(shRow).toBeDefined();
+    expect(nyRow).toBeDefined();
+    if (shRow === undefined || nyRow === undefined) return;
+    expect(nextRoutineAt(shRow, at)?.toISOString()).toBe("2030-01-01T01:00:00.000Z");
+    expect(nextRoutineAt(nyRow, at)?.toISOString()).toBe("2030-01-01T14:00:00.000Z");
+
+    const [ownerRow] = await database.sql<{ owner_id: string }[]>`SELECT owner_id FROM bots WHERE id = ${owner.botId}`;
+    const today = await getToday(database.db, UserId.parse(ownerRow?.owner_id), { kind: "user" }, at);
+    expect(today.next.flatMap((item) => (item.kind === "routine" ? [[item.routineId, item.at]] : []))).toEqual([
+      [sh.id, "2030-01-01T01:00:00.000Z"],
+      [ny.id, "2030-01-01T14:00:00.000Z"],
+    ]);
+  });
+});

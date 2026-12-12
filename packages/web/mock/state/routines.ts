@@ -40,6 +40,7 @@ export const createRoutine = (botId: string, input: CreateRoutineRequest): Routi
     name: input.name,
     instruction: input.instruction,
     triggers: tokensFrom([], input.triggers),
+    timezone: input.timezone,
     onFailure: input.onFailure,
     groupId: input.groupId ?? null,
     purpose: input.purpose ?? "plan",

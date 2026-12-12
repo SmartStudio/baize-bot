@@ -81,7 +81,6 @@ import {
   UpdateToolRequest,
   UsageResponse,
   type Settings,
-  type TriggerInput,
   type User,
   type UserId,
 } from "@baize/shared";
@@ -729,7 +728,7 @@ export function createApp(deps: AppDeps): Hono<Env> & { closeMcpClients(): Promi
     if ((await findBot(db, c.get("user").id, botId.data)) === null) return c.json(NOT_FOUND, 404);
     const body = await readJson(c.req.raw, CreateRoutineRequest);
     if (!body.ok) return c.json({ error: body.error }, 400);
-    const bad = badCron(body.value.triggers);
+    const bad = badCron(body.value.triggers, body.value.timezone);
     if (bad !== null) return c.json({ error: bad }, 400);
     const groupId = body.value.groupId ?? null;
     if (groupId !== null) {
@@ -750,7 +749,7 @@ export function createApp(deps: AppDeps): Hono<Env> & { closeMcpClients(): Promi
     if (owned === null) return c.json(NOT_FOUND, 404);
     const body = await readJson(c.req.raw, UpdateRoutineRequest);
     if (!body.ok) return c.json({ error: body.error }, 400);
-    const bad = badCron(body.value.triggers ?? []);
+    const bad = badCron(body.value.triggers ?? owned.row.triggers, body.value.timezone ?? owned.row.timezone);
     if (bad !== null) return c.json({ error: bad }, 400);
     const executorBotId = body.value.executorBotId;
     if (executorBotId !== undefined) {
@@ -1175,10 +1174,12 @@ function ownedRoutine(db: Db, c: Context<Env>): Promise<OwnedRoutine | null> {
   return findOwnedRoutine(db, c.get("user").id, routineId.data);
 }
 
+type CronCheckTrigger = { readonly kind: "cron"; readonly expr: string } | { readonly kind: "webhook" };
+
 /** cron 在收下的时候就解一遍，不合法的表达式不该进库等调度器每 30 秒失败一次。 */
-function badCron(triggers: readonly TriggerInput[]): string | null {
+function badCron(triggers: readonly CronCheckTrigger[], timezone: string): string | null {
   for (const trigger of triggers) {
-    if (trigger.kind === "cron" && !isValidCron(trigger.expr)) return `cron 表达式不合法：${trigger.expr}`;
+    if (trigger.kind === "cron" && !isValidCron(trigger.expr, timezone)) return `cron 表达式不合法：${trigger.expr}`;
   }
   return null;
 }

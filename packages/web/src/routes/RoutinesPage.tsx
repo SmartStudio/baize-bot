@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ChevronLeft, Clock, Copy, Globe, Pause, Pencil, Play, Plus, ShieldCheck, X } from "lucide-react";
-import { BotId, OnFailure, type Bot, type Routine, type RoutineId, type TriggerInput } from "@baize/shared";
+import { BotId, OnFailure, TimeZone, type Bot, type Routine, type RoutineId, type TriggerInput } from "@baize/shared";
 import { RequestFailed } from "../api/client.js";
 import { BotAvatar } from "../components/BotAvatar.js";
 import { useFailureToast } from "../components/Toasts.js";
@@ -9,6 +9,7 @@ import { useApp } from "../state/app.js";
 import type { Conversation } from "../state/types.js";
 import { MY_ROUTINES } from "../state/routines.js";
 import { CRON_PRESETS, DEFAULT_TIME, cronExprOf, cronPresetOf, describeTriggers } from "../components/routines/cron.js";
+import { timeZoneOptionsOf } from "../components/routines/timezone.js";
 import { ROUTINE_STATE, RoutineStateChip } from "../components/routines/RoutineStateChip.js";
 import { routineSectionsOf } from "../components/routines/sections.js";
 import { NEW_PREFILL, assistantGroupOf, editPrefill, prefillState } from "../components/routines/prefill.js";
@@ -24,6 +25,7 @@ type Form = {
   name: string;
   instruction: string;
   triggers: TriggerInput[];
+  timezone: Routine["timezone"];
   onFailure: Routine["onFailure"];
 };
 
@@ -40,6 +42,7 @@ const formOf = (routine: Routine): Form => ({
   name: routine.name,
   instruction: routine.instruction,
   triggers: routine.triggers,
+  timezone: routine.timezone,
   onFailure: routine.onFailure,
 });
 
@@ -327,6 +330,24 @@ const RoutineFields = ({ value, onPatch }: { value: Form; onPatch: (patch: Parti
         </div>
       </div>
       <div className="field">
+        <span>时区</span>
+        <div className="row-card">
+          <small>定时触发按这个时区算</small>
+          <select
+            data-testid="routine-timezone"
+            aria-label="时区"
+            value={value.timezone}
+            onChange={(e) => onPatch({ timezone: TimeZone.parse(e.target.value) })}
+          >
+            {timeZoneOptionsOf(value.timezone).map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+      <div className="field">
         <span>失败时</span>
         <div className="row-card">
           <small>比如工单系统登录过期</small>
@@ -423,6 +444,11 @@ const RoutineRow = ({
       <span className="when-col">
         {schedulePrefix(routine)}
         <span data-testid="routine-row-note">{describeTriggers(routine.triggers)}</span>
+        {routine.triggers.some((trigger) => trigger.kind === "cron") ? (
+          <small className="routine-row-timezone" data-testid="routine-row-timezone">
+            {routine.timezone}
+          </small>
+        ) : null}
       </span>
       <div className="routine-row-body">
         <span className="routine-row-title">
