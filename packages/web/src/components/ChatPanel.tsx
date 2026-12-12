@@ -260,6 +260,7 @@ export const ChatPanel = ({
     highlightedId,
     isLocating,
     displayedMessages,
+    sliceHasNewer,
     loadSliceOlder,
     loadSliceNewer,
     exitAnchored,
@@ -276,6 +277,7 @@ export const ChatPanel = ({
     onAfterNavigate: focusComposerAfterJump,
   });
 
+  const hasUnloadedNewer = activeSlice !== null && sliceHasNewer;
   const turns = turnsOf(displayedMessages);
 
   const anchor = useRef<Anchor | null>(null);
@@ -344,8 +346,8 @@ export const ChatPanel = ({
         const delta = targetRect.top + targetRect.height / 2 - (listRect.top + listRect.height / 2);
         list.scrollTop = Math.max(0, list.scrollTop + delta);
         const distance = list.scrollHeight - list.scrollTop - list.clientHeight;
-        atBottom.current = (activeSlice === null || !activeSlice.hasNewer) && distance < 24;
-        setShowScroll(distance > list.clientHeight || (activeSlice?.hasNewer ?? false));
+        atBottom.current = !hasUnloadedNewer && distance < 24;
+        setShowScroll(distance > list.clientHeight || hasUnloadedNewer);
         anchor.current = anchorOf(list);
         markLocated(activePending.messageId);
         return;
@@ -361,11 +363,11 @@ export const ChatPanel = ({
       return;
     }
     if (anchor.current === null || !scrolledSince(list, anchor.current)) {
-      if (atBottom.current && (activeSlice === null || !activeSlice.hasNewer)) list.scrollTop = list.scrollHeight;
+      if (atBottom.current && !hasUnloadedNewer) list.scrollTop = list.scrollHeight;
       else if (anchor.current !== null) keepInPlace(list, anchor.current);
     }
     anchor.current = anchorOf(list);
-  }, [activePending, activeSlice, groupId, markLocated]);
+  }, [activePending, hasUnloadedNewer, groupId, markLocated]);
 
   useLayoutEffect(syncThreadPosition);
 
@@ -430,7 +432,13 @@ export const ChatPanel = ({
     event.preventDefault();
     const text = draft.trim();
     if (text.length === 0) return;
-    if (activeSlice !== null) jumpToLatest();
+    if (hasUnloadedNewer) {
+      jumpToLatest();
+    } else if (activeSlice !== null) {
+      anchor.current = null;
+      atBottom.current = true;
+      setShowScroll(false);
+    }
     setDraft(groupId, "");
     const clearedVersion = getDraftVersion(groupId);
     // 发失败了把字还回去，别让用户重打一遍。
@@ -535,13 +543,13 @@ export const ChatPanel = ({
             const list = thread.current;
             if (list === null) return;
             const distance = list.scrollHeight - list.scrollTop - list.clientHeight;
-            atBottom.current = (activeSlice === null || !activeSlice.hasNewer) && distance < 24;
-            setShowScroll(distance > list.clientHeight || (activeSlice?.hasNewer ?? false));
+            atBottom.current = !hasUnloadedNewer && distance < 24;
+            setShowScroll(distance > list.clientHeight || hasUnloadedNewer);
             anchor.current = anchorOf(list);
             if (canLoadOlder && list.scrollTop < LOAD_OLDER_PX) loadOlder();
             if (
               activeSlice !== null &&
-              activeSlice.hasNewer &&
+              sliceHasNewer &&
               activeSlice.newerStatus === "idle" &&
               distance < LOAD_OLDER_PX
             ) {
@@ -625,7 +633,7 @@ export const ChatPanel = ({
             </p>
           ) : null}
         </div>
-        {activeSlice !== null ? (
+        {hasUnloadedNewer ? (
           <div className="jump-bar" data-testid="jump-to-latest">
             <span>正在查看历史消息</span>
             <button type="button" className="ghost-button" data-testid="jump-to-latest-button" onClick={jumpToLatest}>

@@ -26,6 +26,20 @@ const speakersOf = (table: PokerTableView): { bots: Map<BotId, Speaker>; user: S
   return { bots, user };
 };
 
+export const speakerOfMessage = (message: Message, table: PokerTableView): Speaker | null => {
+  const { bots, user } = speakersOf(table);
+  const { body } = message;
+  if (body.kind === "user") return user;
+  if (body.kind === "bot") return bots.get(body.botId) ?? FORMER_PLAYER;
+  if (body.kind === "system") return { name: "系统", hue: "sky", shape: "pillow" };
+  return null;
+};
+
+export const textOfMessage = (message: Message): string | null => {
+  const { body } = message;
+  return body.kind === "user" || body.kind === "bot" || body.kind === "system" ? body.text : null;
+};
+
 // 公开的话按发出的时间排，同一时刻保持到达的先后。只有全群可见的才进记录，给你一个人看的（老白的建议）不进。
 export const publicLines = (messages: readonly Message[], table: PokerTableView): LogLine[] => {
   const { bots, user } = speakersOf(table);

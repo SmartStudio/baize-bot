@@ -343,7 +343,7 @@ describe("GET /api/messages/search", () => {
     expect(MessageResponse.parse(await singleRes.json()).message.id).toBe(deletedBotMsg.id);
   });
 
-  it("牌桌公开消息可被搜出（含发牌开局与老白发言），牌桌内私密 Bot 消息不泄露", async () => {
+  it("牌桌公开消息与仅用户可见的老白建议均可被搜出且可用 around 定位，牌友私密消息不泄露", async () => {
     const owner = await setupUser("牌桌搜查员");
     const tableRes = await owner.client.post("/api/poker/tables", { requestId: newId() });
     expect(tableRes.status).toBe(201);
@@ -352,10 +352,17 @@ describe("GET /api/messages/search", () => {
     const handRes = await owner.client.post(`/api/poker/tables/${table.groupId}/hands`, {});
     expect(handRes.status).toBe(201);
 
+    const advisorKeyword = `牌桌问牌建议-${newId()}`;
+    const advisorHintId = await owner.insert(
+      table.groupId,
+      { kind: "bot", botId: table.host.botId, text: `${advisorKeyword} 建议先过牌观察`, streaming: false },
+      { visibleTo: [{ kind: "user" }] },
+    );
+
     const hiddenSecret = `牌友私密底牌-${newId()}`;
     const firstBotSeat = table.seats.find((seat) => seat.kind === "bot" && seat.botId !== null);
     expect(firstBotSeat?.botId).toBeTruthy();
-    await owner.insert(
+    const botSecretId = await owner.insert(
       table.groupId,
       { kind: "bot", botId: firstBotSeat!.botId!, text: hiddenSecret, streaming: false },
       { visibleTo: [{ kind: "bot", botId: firstBotSeat!.botId! }] },
@@ -368,8 +375,26 @@ describe("GET /api/messages/search", () => {
       hits.some((hit) => hit.groupId === table.groupId && hit.sender.kind === "bot" && hit.sender.name === "老白"),
     ).toBe(true);
 
+    const advisorRes = await owner.client.get(`/api/messages/search?q=${encodeURIComponent(advisorKeyword)}`);
+    expect(advisorRes.status).toBe(200);
+    const advisorHits = MessageSearchResponse.parse(await advisorRes.json()).items;
+    expect(advisorHits).toHaveLength(1);
+    expect(advisorHits[0]).toMatchObject({
+      messageId: advisorHintId,
+      groupId: table.groupId,
+      groupKind: "team",
+      sender: { kind: "bot", botId: table.host.botId, name: "老白" },
+    });
+
+    const aroundHintRes = await owner.client.get(`/api/groups/${table.groupId}/messages?around=${advisorHintId}`);
+    expect(aroundHintRes.status).toBe(200);
+    const aroundPayload = (await aroundHintRes.json()) as { messages: Array<{ id: string }> };
+    expect(aroundPayload.messages.some((m) => m.id === advisorHintId)).toBe(true);
+    expect(aroundPayload.messages.some((m) => m.id === botSecretId)).toBe(false);
+
     const secretRes = await owner.client.get(`/api/messages/search?q=${encodeURIComponent(hiddenSecret)}`);
     expect(secretRes.status).toBe(200);
     expect(MessageSearchResponse.parse(await secretRes.json()).items).toEqual([]);
+    expect((await owner.client.get(`/api/groups/${table.groupId}/messages?around=${botSecretId}`)).status).toBe(404);
   });
 });

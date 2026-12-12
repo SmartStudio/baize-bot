@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import type { GroupId, Message, MessageId } from "@baize/shared";
 import { RequestFailed } from "../api/client.js";
@@ -21,10 +21,16 @@ export type AnchoredSlice = {
   readonly newerStatus: LoadStatus;
 };
 
+export type ReconciledSlice = {
+  readonly messages: Message[];
+  readonly hasNewer: boolean;
+  readonly caughtUp: boolean;
+};
+
 export type JumpNotice = {
   readonly groupId: GroupId;
   readonly messageId: MessageId;
-  readonly kind: "missing" | "failed" | "hidden_in_table";
+  readonly kind: "missing" | "failed";
 };
 
 type PendingJump = {
@@ -45,6 +51,62 @@ type Params = {
 
 const isAbortError = (cause: unknown): boolean =>
   cause instanceof DOMException ? cause.name === "AbortError" : cause instanceof Error && cause.name === "AbortError";
+
+export function reconcileAnchoredMessages(
+  slice: AnchoredSlice,
+  liveMessages: readonly Message[],
+  edge?: MessageEdge,
+): ReconciledSlice {
+  const sliceIds = new Set(slice.messages.map((message) => message.id));
+  const liveById = new Map<MessageId, Message>();
+  for (const live of liveMessages) {
+    if (sliceIds.has(live.id)) liveById.set(live.id, live);
+  }
+  const updated = slice.messages.map((message) => {
+    const fresher = liveById.get(message.id);
+    return fresher !== undefined && fresher.revision > message.revision ? fresher : message;
+  });
+
+  if (slice.hasNewer) {
+    return { messages: updated, hasNewer: true, caughtUp: false };
+  }
+
+  // `edge.oldest` 标明重连后当前实时窗连续覆盖的起点；若实时窗已与历史切片脱节，需重新走 `after` 补页而不是跨缺口拼接。
+  const tailStart =
+    edge?.oldest !== null && edge?.oldest !== undefined
+      ? Math.max(
+          0,
+          liveMessages.findIndex((message) => message.id === edge.oldest),
+        )
+      : 0;
+  let lastOverlap = -1;
+  for (let index = liveMessages.length - 1; index >= tailStart; index -= 1) {
+    const candidate = liveMessages[index];
+    if (candidate !== undefined && sliceIds.has(candidate.id)) {
+      lastOverlap = index;
+      break;
+    }
+  }
+
+  if (lastOverlap >= 0) {
+    const tail: Message[] = [];
+    for (let index = lastOverlap + 1; index < liveMessages.length; index += 1) {
+      const incoming = liveMessages[index];
+      if (incoming !== undefined && !sliceIds.has(incoming.id)) tail.push(incoming);
+    }
+    return {
+      messages: tail.length === 0 ? updated : [...updated, ...tail],
+      hasNewer: false,
+      caughtUp: true,
+    };
+  }
+
+  if (liveMessages.length === 0) {
+    return { messages: updated, hasNewer: false, caughtUp: true };
+  }
+
+  return { messages: updated, hasNewer: true, caughtUp: false };
+}
 
 export const useMessageJump = ({
   groupId,
@@ -100,7 +162,15 @@ export const useMessageJump = ({
   const activeSlice = anchored !== null && anchored.groupId === groupId ? anchored : null;
   const activeNotice = jumpNotice !== null && jumpNotice.groupId === groupId ? jumpNotice : null;
   const highlightedId = highlighted?.groupId === groupId ? highlighted.messageId : null;
-  const displayedMessages = activeSlice !== null ? activeSlice.messages : liveMessages;
+
+  const reconciled = useMemo(
+    () => (activeSlice === null ? null : reconcileAnchoredMessages(activeSlice, liveMessages, edge)),
+    [activeSlice, liveMessages, edge],
+  );
+  const displayedMessages = reconciled !== null ? reconciled.messages : liveMessages;
+  const sliceHasNewer = reconciled !== null ? reconciled.hasNewer : false;
+  const caughtUp = reconciled !== null ? reconciled.caughtUp : false;
+
   const targetInDisplayed =
     activePending !== null && displayedMessages.some((message) => message.id === activePending.messageId);
   const needsAround =
@@ -194,8 +264,8 @@ export const useMessageJump = ({
   }, [activeSlice, onLoadWindow]);
 
   const loadSliceNewer = useCallback(() => {
-    if (activeSlice === null || !activeSlice.hasNewer || activeSlice.newerStatus === "loading") return;
-    const after = activeSlice.messages.at(-1)?.id;
+    if (activeSlice === null || !sliceHasNewer || activeSlice.newerStatus === "loading") return;
+    const after = displayedMessages.at(-1)?.id ?? activeSlice.messages.at(-1)?.id;
     if (after === undefined) return;
     const { groupId: targetGroupId, sliceId } = activeSlice;
     setAnchored((current) =>
@@ -224,7 +294,7 @@ export const useMessageJump = ({
             : current,
         );
       });
-  }, [activeSlice, onLoadWindow]);
+  }, [activeSlice, sliceHasNewer, displayedMessages, onLoadWindow]);
 
   const exitAnchored = useCallback(() => {
     setAnchored((current) => (current?.groupId === groupId ? null : current));
@@ -255,14 +325,6 @@ export const useMessageJump = ({
     [groupId],
   );
 
-  const markHiddenInTable = useCallback(
-    (messageId: MessageId) => {
-      setPendingJump((current) => (current?.groupId === groupId && current.messageId === messageId ? null : current));
-      setJumpNotice({ groupId, messageId, kind: "hidden_in_table" });
-    },
-    [groupId],
-  );
-
   return {
     activePending,
     activeSlice,
@@ -270,12 +332,13 @@ export const useMessageJump = ({
     highlightedId,
     isLocating: needsAround,
     displayedMessages,
+    sliceHasNewer,
+    caughtUp,
     loadSliceOlder,
     loadSliceNewer,
     exitAnchored,
     retryJump,
     dismissNotice,
     markLocated,
-    markHiddenInTable,
   };
 };

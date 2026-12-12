@@ -151,6 +151,24 @@
   margin: 0 0 var(--space-2);
 }
 
+.table-hint-content {
+  min-width: 0;
+  flex: 1;
+}
+
+.table-hint-dismiss {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-1);
+}
+
+.table-hint-card.is-highlighted {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}
+
 .table-hint-private {
   padding: var(--space-1) var(--space-3);
   border-radius: var(--radius-full);

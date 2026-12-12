@@ -51,6 +51,12 @@ describe("mock 消息搜索与 around/after 分页", () => {
     ).table;
     await callRoute(pokerRoutes, "POST", `/api/poker/tables/${created.groupId}/hands`, {});
 
+    const advisorMsg = appendMessage(
+      created.groupId,
+      { kind: "bot", botId: created.host.botId, text: "仅用户可见的老白历史建议_HINT_1", streaming: false },
+      { visibleTo: [{ kind: "user" }] },
+    );
+
     appendMessage(
       created.groupId,
       { kind: "bot", botId: created.host.botId, text: "只给 Bot 看的牌局底牌", streaming: false },
@@ -69,6 +75,21 @@ describe("mock 消息搜索与 around/after 分页", () => {
       sender: { kind: "bot", botId: created.host.botId, name: "老白" },
     });
     expect(hit!.seq).toBeGreaterThan(0);
+
+    const advisorSearch = await callRoute(groupRoutes, "GET", `/api/messages/search?q=${encodeURIComponent("HINT_1")}`);
+    expect(advisorSearch.status).toBe(200);
+    const advisorHits = MessageSearchResponse.parse(advisorSearch.json).items;
+    expect(advisorHits).toHaveLength(1);
+    expect(advisorHits[0]).toMatchObject({
+      messageId: advisorMsg.id,
+      groupId: created.groupId,
+      sender: { kind: "bot", botId: created.host.botId, name: "老白" },
+    });
+
+    const advisorAround = MessageListResponse.parse(
+      (await callRoute(groupRoutes, "GET", `/api/groups/${created.groupId}/messages?around=${advisorMsg.id}`)).json,
+    );
+    expect(advisorAround.messages.some((m) => m.id === advisorMsg.id)).toBe(true);
 
     const secretReply = await callRoute(
       groupRoutes,

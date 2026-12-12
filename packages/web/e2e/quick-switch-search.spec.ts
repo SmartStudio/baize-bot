@@ -474,3 +474,186 @@ test("牌桌公开消息可通过 ⌘K 搜出并跳进牌桌日志高亮定位�
   await expect(page.getByTestId("table-log-latest")).toHaveCount(0);
   await expect(scroller).toContainText("新推的一句实时牌局播报");
 });
+
+test("历史分页用 after 追到末尾后可无缝接上 WebSocket 新消息且保留连续历史", async ({ page }) => {
+  const anchorText = "锚定续页暗号_TAIL_562";
+  const baseTime = Date.now() - 600 * 60_000;
+  expect(
+    (
+      await page.request.post("/api/test/messages", {
+        data: {
+          groupId: "grp_sales",
+          text: anchorText,
+          createdAt: new Date(baseTime).toISOString(),
+          silent: true,
+        },
+      })
+    ).status(),
+  ).toBe(204);
+
+  for (let start = 1; start <= 561; start += 40) {
+    const end = Math.min(561, start + 39);
+    const replies = await Promise.all(
+      Array.from({ length: end - start + 1 }, (_, offset) => {
+        const n = start + offset;
+        return page.request.post("/api/test/messages", {
+          data: {
+            groupId: "grp_sales",
+            text: `普通续页消息 #${n}`,
+            createdAt: new Date(baseTime + n * 60_000).toISOString(),
+            silent: true,
+            ...(n % 2 === 0 ? { botId: "bot_sales" } : {}),
+          },
+        });
+      }),
+    );
+    for (const reply of replies) expect(reply.status()).toBe(204);
+  }
+
+  let afterRequests = 0;
+  page.on("request", (request) => {
+    if (request.method() === "GET" && request.url().includes("/api/groups/grp_sales/messages")) {
+      const url = new URL(request.url());
+      if (url.searchParams.has("after")) afterRequests += 1;
+    }
+  });
+
+  await login(page);
+  await openSwitch(page);
+  await page.getByTestId("quick-switch-input").fill("TAIL_562");
+  await expect(page.getByTestId("quick-switch-message").first()).toContainText(anchorText);
+  await page.getByTestId("quick-switch-message").first().click();
+
+  await expect(page).toHaveURL(/\/g\/grp_sales/);
+  const list = page.getByTestId("message-list");
+  await expect(list.locator('[data-testid="message"][data-highlighted="true"]')).toContainText(anchorText);
+  await expect(page.getByTestId("jump-to-latest")).toBeVisible();
+
+  for (let step = 0; step < 30; step += 1) {
+    if ((await page.getByTestId("jump-to-latest").count()) === 0) break;
+    await list.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await page.waitForTimeout(80);
+  }
+
+  await expect(page.getByTestId("jump-to-latest"), "after 追到末尾后退出未完成提示").toHaveCount(0);
+  expect(afterRequests, "确实连续用 after 翻到底部").toBeGreaterThanOrEqual(10);
+  await expect(list).toContainText("普通续页消息 #561");
+  await expect(list).toContainText(anchorText);
+
+  // 滚回顶部继续看老历史，此时收到第 562 条实时推送
+  await list.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  const distanceBeforePush = await list.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+  expect(distanceBeforePush).toBeGreaterThan(200);
+
+  expect(
+    (
+      await page.request.post("/api/test/messages", {
+        data: {
+          groupId: "grp_sales",
+          text: "第 562 条实时到达消息",
+          botId: "bot_sales",
+          createdAt: new Date(baseTime + 562 * 60_000).toISOString(),
+        },
+      })
+    ).status(),
+  ).toBe(204);
+
+  const pushedMsg = list.getByText("第 562 条实时到达消息", { exact: true });
+  await expect(pushedMsg, "新到的实时消息接在已追平的历史窗口末尾").toHaveCount(1);
+  const distanceAfterPush = await list.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+  expect(distanceAfterPush, "在看老历史时收到新消息不被拽回底部").toBeGreaterThan(200);
+
+  await page.getByTestId("scroll-to-bottom").click();
+  await expect(pushedMsg, "滚到底即可看到第 562 条新消息").toBeInViewport();
+  await expect(list, "前面连续翻出的老历史仍完整保留").toContainText(anchorText);
+});
+
+test("牌桌老白私密建议（visibleTo 仅用户）可搜出并在建议区定位高亮，不进公开记录", async ({ page }) => {
+  await login(page);
+  expect((await page.request.post("/api/poker/test/delay", { data: { ms: null } })).status()).toBe(200);
+  const createdRes = await page.request.post("/api/poker/tables", { data: { requestId: "e2e-poker-hint-search" } });
+  expect(createdRes.status()).toBe(201);
+  const table = PokerTableResponse.parse(await createdRes.json()).table;
+  expect((await page.request.post(`/api/poker/tables/${table.groupId}/hands`, { data: {} })).ok()).toBe(true);
+
+  const oldHint = "老白历史私密建议_PRIVATE_99";
+  const baseTime = Date.now() + 1_000;
+  expect(
+    (
+      await page.request.post("/api/test/messages", {
+        data: {
+          groupId: table.groupId,
+          botId: table.host.botId,
+          text: oldHint,
+          createdAt: new Date(baseTime).toISOString(),
+          silent: true,
+          visibleTo: [{ kind: "user" }],
+        },
+      })
+    ).status(),
+  ).toBe(204);
+
+  for (let start = 1; start <= 60; start += 30) {
+    const end = Math.min(60, start + 29);
+    const replies = await Promise.all(
+      Array.from({ length: end - start + 1 }, (_, offset) => {
+        const n = start + offset;
+        return page.request.post("/api/test/messages", {
+          data: {
+            groupId: table.groupId,
+            botId: table.host.botId,
+            text: `牌桌实况占位 #${n}`,
+            createdAt: new Date(baseTime + n * 1_000).toISOString(),
+            silent: true,
+          },
+        });
+      }),
+    );
+    for (const reply of replies) expect(reply.status()).toBe(204);
+  }
+
+  // 让 3 号位走一拍到你出牌，再问一次老白产生活跃态建议卡
+  expect((await page.request.post("/api/poker/test/tick", { data: { groupId: table.groupId } })).status()).toBe(200);
+  await page.goto(`/t/${table.groupId}`);
+  await expect(page.getByTestId("hint-ask")).toBeEnabled();
+  await page.getByTestId("hint-ask").click();
+  await expect(page.getByTestId("hint-waiting")).toBeVisible();
+  expect((await page.request.post("/api/poker/test/tick", { data: { groupId: table.groupId } })).status()).toBe(200);
+  await expect(page.getByTestId("hint-card")).toContainText("A♠ K♦ 是最好的起手牌之一");
+
+  // 回到首页从 ⌘K 搜索较早的私密建议
+  await page.goto("/");
+  await expect(page.getByTestId("main-window")).toBeVisible();
+  await openSwitch(page);
+  await page.getByTestId("quick-switch-input").fill("PRIVATE_99");
+  const deepHintHit = page.getByTestId("quick-switch-message").first();
+  await expect(deepHintHit).toContainText(oldHint);
+  await expect(deepHintHit).toContainText("老白");
+  await expect(deepHintHit).toContainText("周末德州");
+  await deepHintHit.click();
+
+  await expect(page).toHaveURL(new RegExp(`/t/${table.groupId}`));
+  await expect(page.getByTestId("jump-notice")).toHaveCount(0);
+  await expect(page.getByTestId("table-log")).not.toContainText(oldHint);
+  const jumpCard = page.locator('[data-testid="hint-jump-card"][data-highlighted="true"]');
+  await expect(jumpCard).toContainText(oldHint);
+  await expect(jumpCard.getByTestId("hint-private")).toHaveText("仅你可见");
+  await expect(jumpCard).toBeInViewport();
+
+  // 再从 ⌘K 搜当前活跃的私密建议卡，应直接在现有 hint-card 上高亮
+  await openSwitch(page);
+  await page.getByTestId("quick-switch-input").fill("最好的起手牌之一");
+  const activeHintHit = page.getByTestId("quick-switch-message").first();
+  await expect(activeHintHit).toContainText("最好的起手牌之一");
+  await activeHintHit.click();
+
+  await expect(page.getByTestId("jump-notice")).toHaveCount(0);
+  await expect(page.getByTestId("hint-jump-card")).toHaveCount(0);
+  const activeCard = page.locator('[data-testid="hint-card"][data-highlighted="true"]');
+  await expect(activeCard).toContainText("A♠ K♦ 是最好的起手牌之一");
+  await expect(activeCard).toBeInViewport();
+});

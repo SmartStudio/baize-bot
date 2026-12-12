@@ -4,8 +4,8 @@ import type { GroupId, PokerTableView } from "@baize/shared";
 import { ActionBar } from "../components/table/ActionBar.js";
 import { Felt } from "../components/table/Felt.js";
 import { HandEnd } from "../components/table/HandEnd.js";
-import { HostHint } from "../components/table/HostHint.js";
-import { TableLog, VirtualChipsNote } from "../components/table/TableLog.js";
+import { VirtualChipsNote } from "../components/table/TableLog.js";
+import { TableSide } from "../components/table/TableSide.js";
 import { useTableRun } from "../components/table/use-table-run.js";
 import { usePokerTableLoad } from "../state/use-poker-table.js";
 import { pathOf } from "./screen.js";
@@ -110,8 +110,7 @@ export const TablePage = ({ groupId, title, table, liveOpen = false }: Props) =>
         <HandEnd table={table} />
       </div>
       <aside className="table-side">
-        <TableLog table={table} liveOpen={liveOpen} />
-        <HostHint table={table} />
+        <TableSide table={table} liveOpen={liveOpen} />
       </aside>
     </main>
   );
