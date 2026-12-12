@@ -384,7 +384,7 @@ export class GroupTurns {
       await this.#failDispatch(turn, speaker, error);
       return "failed";
     }
-    if (this.#turns.get(turn.groupId) !== turn) return "closed";
+    if (this.#turns.get(turn.groupId) !== turn) return outcome.kind === "sent" ? "dispatched" : "closed";
     if (outcome.kind === "gone") {
       this.#close(turn);
       return "gone";

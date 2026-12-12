@@ -118,6 +118,7 @@ type PromptRoutine = NonNullable<Extract<ControlToAgent, { type: "prompt" }>["ro
 /** failed：给头一位派活抛了错（比如建 run 的事务失败），群里已经留了一句，没人在跑。 */
 export type DispatchOutcome =
   | { readonly kind: "sent" }
+  | { readonly kind: "cancelled" }
   | { readonly kind: "unplaced"; readonly reason: SelectionFailure }
   | { readonly kind: "no_target" }
   | { readonly kind: "failed" };
@@ -250,6 +251,7 @@ export async function dispatchUserMessage(
     if (started === "gone") return { kind: "no_target" };
     if (started === "failed") return { kind: "failed" };
     if (placementFailure.reason !== null) return { kind: "unplaced", reason: placementFailure.reason };
+    if (started === "stopped") return { kind: "cancelled" };
     if (started !== "nobody") return { kind: "sent" };
   }
   return noTarget();

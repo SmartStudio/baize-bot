@@ -905,4 +905,119 @@ describe("POST /api/groups/:id/stop 一键停止当前回合与级联取消", ()
     expect(toolMessages).toHaveLength(1);
     expect(toolMessages[0]?.body).toMatchObject({ kind: "tool_call", runId: prompt.runId, status: "failed" });
   });
+
+  it("例行在 startRun 建行前被 /stop 取消时，routine_runs 收成 stopped 而不卡在 running", async () => {
+    const me = await owner();
+    const { bot, groupId } = await createBot(me, "例行停前");
+    const created = await me.client.post(`/api/bots/${bot.id}/routines`, {
+      name: "停前例行",
+      instruction: "巡检状态",
+      triggers: [{ kind: "cron", expr: "0 9 * * 1" }],
+      onFailure: "retry_next_time",
+    });
+    expect(created.status).toBe(201);
+    const routine = RoutineResponse.parse(await created.json()).routine;
+
+    const inTxGate = gated.arm(/from "group_members" inner join "groups"/i, "before", groupId);
+    const trialPromise = me.client.post(`/api/routines/${routine.id}/run`);
+    await inTxGate.reached;
+
+    const cancelledTurnPush = waitForPush(
+      me.push,
+      (e): e is Extract<ServerPush, { type: "group_turn" }> =>
+        e.type === "group_turn" && e.groupId === groupId && e.current === null && e.next.length === 0,
+    );
+    const stopPromise = me.client.post(`/api/groups/${groupId}/stop`);
+    await cancelledTurnPush;
+
+    inTxGate.release();
+    await inTxGate.finished;
+
+    const stopRes = await stopPromise;
+    expect(stopRes.status).toBe(200);
+    expect(StopGroupResponse.parse(await stopRes.json())).toEqual({
+      stopped: true,
+      cancelledRuns: 0,
+      expiredApprovals: 0,
+    });
+
+    const trialRes = await trialPromise;
+    expect(trialRes.status).toBe(202);
+    const trialRoutine = RoutineResponse.parse(await trialRes.json()).routine;
+    expect(trialRoutine.runs[0]).toMatchObject({
+      status: "stopped",
+      note: "派活前回合已停止，没跑起来",
+    });
+
+    const dbRuns = await database.sql<{ status: string; note: string }[]>`
+      SELECT status, note FROM routine_runs WHERE routine_id = ${routine.id}
+    `;
+    expect(dbRuns).toEqual([{ status: "stopped", note: "派活前回合已停止，没跑起来" }]);
+
+    const runsRows = await database.sql<{ id: string }[]>`
+      SELECT id FROM runs WHERE group_id = ${groupId}
+    `;
+    expect(runsRows).toHaveLength(0);
+
+    expect((await routineRunsOf(me.client, routine.id))[0]).toMatchObject({
+      status: "stopped",
+      note: "派活前回合已停止，没跑起来",
+    });
+  });
+
+  it("例行在 startRun 建行前被并发用户消息顶掉时，routine_runs 收成 stopped 且用户消息照常派发", async () => {
+    const me = await owner();
+    const { bot, groupId } = await createBot(me, "例行插话");
+    const created = await me.client.post(`/api/bots/${bot.id}/routines`, {
+      name: "插话例行",
+      instruction: "例行巡检",
+      triggers: [{ kind: "cron", expr: "0 9 * * 1" }],
+      onFailure: "retry_next_time",
+    });
+    expect(created.status).toBe(201);
+    const routine = RoutineResponse.parse(await created.json()).routine;
+
+    const inTxGate = gated.arm(/from "group_members" inner join "groups"/i, "before", groupId);
+    const trialPromise = me.client.post(`/api/routines/${routine.id}/run`);
+    await inTxGate.reached;
+
+    const cancelledTurnPush = waitForPush(
+      me.push,
+      (e): e is Extract<ServerPush, { type: "group_turn" }> =>
+        e.type === "group_turn" && e.groupId === groupId && e.current === null && e.next.length === 0,
+    );
+    const msgPromise = me.client.post(`/api/groups/${groupId}/messages`, { text: "先停下，改为回答我这条" });
+    await cancelledTurnPush;
+
+    inTxGate.release();
+    await inTxGate.finished;
+
+    const [trialRes, msgRes] = await Promise.all([trialPromise, msgPromise]);
+    expect(trialRes.status).toBe(202);
+    expect(msgRes.status).toBe(201);
+
+    const userPrompt = await expectControl(me.agent, "prompt");
+    expect(userPrompt.text).toBe("先停下，改为回答我这条");
+
+    const trialRoutine = RoutineResponse.parse(await trialRes.json()).routine;
+    expect(trialRoutine.runs[0]).toMatchObject({
+      status: "stopped",
+      note: "派活前回合已停止，没跑起来",
+    });
+
+    const dbRuns = await database.sql<{ status: string; note: string }[]>`
+      SELECT status, note FROM routine_runs WHERE routine_id = ${routine.id}
+    `;
+    expect(dbRuns).toEqual([{ status: "stopped", note: "派活前回合已停止，没跑起来" }]);
+
+    const routineLinkedRuns = await database.sql<{ id: string }[]>`
+      SELECT id FROM runs WHERE group_id = ${groupId} AND routine_run_id IS NOT NULL
+    `;
+    expect(routineLinkedRuns).toHaveLength(0);
+
+    const openRuns = await database.sql<{ id: string }[]>`
+      SELECT id FROM runs WHERE group_id = ${groupId} AND ended_at IS NULL
+    `;
+    expect(openRuns).toHaveLength(1);
+  });
 });
