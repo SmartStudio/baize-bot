@@ -15,19 +15,24 @@ import {
   UNREAD_METRIC,
   type Bot,
   type BotId,
+  type CalendarDraftsQuery,
+  type Draft,
+  type DraftId,
   type GroupId,
   type Message,
   type ProjectResponse,
   type ProjectTurn,
+  type RescheduleDraftRequest,
 } from "@baize/shared";
 import { ArchiveGroup } from "../components/ArchiveGroup.js";
 import { BotAvatar } from "../components/BotAvatar.js";
+import { ContentCalendar } from "../components/calendar/ContentCalendar.js";
 import { PLATFORM, draftText, timeText } from "../components/messages/content.js";
 import { Markdown } from "../components/messages/markdown.js";
 import { RoutineStateChip } from "../components/routines/RoutineStateChip.js";
 import { previewOf } from "../components/messages/preview.js";
 import type { BotLookup } from "../components/messages/MessageView.js";
-import type { Conversation } from "../state/types.js";
+import type { CalendarRangeResult, Conversation } from "../state/types.js";
 import { byCreatedAt } from "../state/order.js";
 import { getDraftVersion, setDraft, useComposerDraft } from "../state/composer-drafts.js";
 import { ComposerTextarea } from "../components/ComposerTextarea.js";
@@ -139,6 +144,26 @@ const Block = ({
   </section>
 );
 
+function collectProjectDrafts(data: ProjectResponse, liveDrafts: Record<DraftId, Draft>): Draft[] {
+  const seen = new Set<DraftId>();
+  const collected: Draft[] = [];
+  const push = (draft: Draft) => {
+    if (seen.has(draft.id)) return;
+    seen.add(draft.id);
+    collected.push(liveDrafts[draft.id] ?? draft);
+  };
+  for (const draft of data.plan?.drafts ?? []) push(draft);
+  for (const item of data.pending) {
+    if (item.kind === "plan") {
+      for (const draft of item.drafts) push(draft);
+    } else if (item.kind === "draft") {
+      push(item.draft);
+    }
+  }
+  if (data.next?.kind === "draft") push(data.next.draft);
+  return collected;
+}
+
 type Props = {
   project: Project;
   conversation: Team;
@@ -148,6 +173,9 @@ type Props = {
   cards: Cards;
   onSend: (groupId: GroupId, text: string) => Promise<void>;
   onDecide: PendingProps["onDecide"];
+  onRescheduleDraft: (draftId: DraftId, request: RescheduleDraftRequest) => Promise<void>;
+  onLoadCalendarDrafts: (query: CalendarDraftsQuery, signal: AbortSignal) => Promise<CalendarRangeResult | undefined>;
+  calendarRefreshKey: number;
   onOpenGroup: (groupId: GroupId) => void;
   onArchive: (groupId: GroupId) => Promise<unknown>;
   onOpenAccounts: () => void;
@@ -162,11 +190,15 @@ export const ProjectPage = ({
   cards,
   onSend,
   onDecide,
+  onRescheduleDraft,
+  onLoadCalendarDrafts,
+  calendarRefreshKey,
   onOpenGroup,
   onArchive,
   onOpenAccounts,
 }: Props) => {
   const { status, data, error, refresh } = project;
+  const [scheduleView, setScheduleView] = useState<"list" | "calendar">("list");
   const task = conversation.task;
   const groupId = conversation.groupId;
   const draft = useComposerDraft(groupId);
@@ -423,49 +455,112 @@ export const ProjectPage = ({
           />
           {starting ? <p className="project-empty-activity">还没有待处理事项或成果</p> : null}
         </Block>
-        {data.plan !== null ? (
-          <Block
-            title="本周计划"
-            id="plan"
-            aside={
-              <span className="project-block-count">
-                {data.plan.drafts.filter((item) => item.status === "published").length} / {data.plan.drafts.length}{" "}
-                条已发布
-              </span>
-            }
-          >
-            <div className="today-list">
-              {data.plan.drafts.map((item) => (
-                <article className="today-row today-scheduled" key={item.id}>
-                  <CalendarClock size={18} aria-hidden="true" />
-                  <span className="today-row-main">
-                    <span className="today-kicker">
-                      {PLATFORM[item.platform]}
-                      {item.scheduledAt === null ? "" : ` · ${timeText(item.scheduledAt)}`}
+        {(() => {
+          const projectDrafts = collectProjectDrafts(data, cards.content.drafts);
+          const viewToggle = (
+            <div className="schedule-view-toggle" role="group" aria-label="排期视图">
+              <button
+                type="button"
+                className="calendar-seg-btn"
+                data-testid="schedule-view-list"
+                aria-pressed={scheduleView === "list"}
+                onClick={() => setScheduleView("list")}
+              >
+                列表
+              </button>
+              <button
+                type="button"
+                className="calendar-seg-btn"
+                data-testid="schedule-view-calendar"
+                aria-pressed={scheduleView === "calendar"}
+                onClick={() => setScheduleView("calendar")}
+              >
+                日历
+              </button>
+            </div>
+          );
+          if (data.plan !== null) {
+            return (
+              <Block
+                title="本周计划"
+                id="plan"
+                aside={
+                  <div className="project-block-actions">
+                    <span className="project-block-count">
+                      {data.plan.drafts.filter((item) => item.status === "published").length} /{" "}
+                      {data.plan.drafts.length} 条已发布
                     </span>
-                    <strong>{draftText(item)}</strong>
-                  </span>
-                  {item.status === "published" ? <Check size={16} aria-hidden="true" /> : null}
-                </article>
-              ))}
-            </div>
-          </Block>
-        ) : data.next !== null ? (
-          <Block title="下一步" id="next">
-            <div className="today-list">
-              <article className="today-row today-scheduled">
-                <CalendarClock size={18} aria-hidden="true" />
-                <span className="today-row-main">
-                  <span className="today-kicker">
-                    {data.next.kind === "draft" ? PLATFORM[data.next.draft.platform] : "例行"}
-                  </span>
-                  <strong>{data.next.kind === "draft" ? draftText(data.next.draft) : data.next.title}</strong>
-                  <small>{timeText(data.next.at)}</small>
-                </span>
-              </article>
-            </div>
-          </Block>
-        ) : null}
+                    {viewToggle}
+                  </div>
+                }
+              >
+                {scheduleView === "calendar" ? (
+                  <ContentCalendar
+                    drafts={projectDrafts}
+                    liveDrafts={cards.content.drafts}
+                    liveStamps={cards.content.stamps}
+                    rescheduling={cards.content.rescheduling}
+                    onReschedule={onRescheduleDraft}
+                    onLoadRange={onLoadCalendarDrafts}
+                    groupId={groupId}
+                    refreshKey={calendarRefreshKey}
+                    onOpenGroup={onOpenGroup}
+                  />
+                ) : (
+                  <div className="today-list">
+                    {data.plan.drafts.map((item) => (
+                      <article className="today-row today-scheduled" key={item.id}>
+                        <CalendarClock size={18} aria-hidden="true" />
+                        <span className="today-row-main">
+                          <span className="today-kicker">
+                            {PLATFORM[item.platform]}
+                            {item.scheduledAt === null ? "" : ` · ${timeText(item.scheduledAt)}`}
+                          </span>
+                          <strong>{draftText(item)}</strong>
+                        </span>
+                        {item.status === "published" ? <Check size={16} aria-hidden="true" /> : null}
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </Block>
+            );
+          }
+          return (
+            <Block title="下一步" id="next" aside={viewToggle}>
+              {scheduleView === "calendar" ? (
+                <ContentCalendar
+                  drafts={projectDrafts}
+                  liveDrafts={cards.content.drafts}
+                  liveStamps={cards.content.stamps}
+                  rescheduling={cards.content.rescheduling}
+                  onReschedule={onRescheduleDraft}
+                  onLoadRange={onLoadCalendarDrafts}
+                  groupId={groupId}
+                  refreshKey={calendarRefreshKey}
+                  onOpenGroup={onOpenGroup}
+                />
+              ) : data.next === null ? (
+                <p className="today-empty" data-testid="today-empty">
+                  还没有排期
+                </p>
+              ) : (
+                <div className="today-list">
+                  <article className="today-row today-scheduled">
+                    <CalendarClock size={18} aria-hidden="true" />
+                    <span className="today-row-main">
+                      <span className="today-kicker">
+                        {data.next.kind === "draft" ? PLATFORM[data.next.draft.platform] : "例行"}
+                      </span>
+                      <strong>{data.next.kind === "draft" ? draftText(data.next.draft) : data.next.title}</strong>
+                      <small>{timeText(data.next.at)}</small>
+                    </span>
+                  </article>
+                </div>
+              )}
+            </Block>
+          );
+        })()}
         <Block title="成果" id="achievements">
           {data.achievements.length === 0 ? (
             <p className="today-empty">还没有发出去的成果</p>

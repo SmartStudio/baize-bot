@@ -122,4 +122,34 @@ describe("推送、快照和操作回包的先后", () => {
     land(first, [draft("pending", "先发快照")]);
     expect(get().drafts[DRAFT_ID]?.content.text).toBe("后发快照");
   });
+
+  it("改期在途标记随开始和结束动作切换，且旧序号改期回包不覆盖较新的推送改稿", () => {
+    const next = createClock();
+    let state = initial;
+    state = reduceContent(state, { type: "draft_reschedule_started", draftId: DRAFT_ID });
+    expect(state.content.rescheduling[DRAFT_ID]).toBe(true);
+    state = reduceContent(state, { type: "draft_reschedule_finished", draftId: DRAFT_ID });
+    expect(state.content.rescheduling[DRAFT_ID]).toBeUndefined();
+
+    const staleReschedule = next();
+    const newerEdit = next();
+    const edited = Draft.parse({
+      ...draft("pending", "Bot 刚改过的正文"),
+      scheduledAt: "2026-09-28T10:00:00.000Z",
+    });
+    const rescheduledFromOldSnapshot = Draft.parse({
+      ...draft("approved", "X3 现货比价清单"),
+      scheduledAt: "2026-09-29T12:00:00.000Z",
+    });
+    state = reduceContent(state, { type: "content_loaded", drafts: [edited], plans: [], seq: newerEdit });
+    state = reduceContent(state, {
+      type: "content_loaded",
+      drafts: [rescheduledFromOldSnapshot],
+      plans: [],
+      seq: staleReschedule,
+    });
+    expect(state.content.drafts[DRAFT_ID]?.content.text).toBe("Bot 刚改过的正文");
+    expect(state.content.drafts[DRAFT_ID]?.status).toBe("pending");
+    expect(state.content.drafts[DRAFT_ID]?.scheduledAt).toBe("2026-09-28T10:00:00.000Z");
+  });
 });

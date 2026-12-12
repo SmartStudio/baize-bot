@@ -7,6 +7,7 @@ import {
   type Bot,
   type BotId,
   type BrandBook,
+  type CalendarDraftsResponse,
   type Computer,
   type ComputerChoices,
   type ComputerId,
@@ -48,6 +49,7 @@ import type { Seq, Shelf, Stamps } from "./stamped.js";
 
 // 一次登录就绪算一个会话，每次就绪换一个号。会话里发起的异步动作都带着发起时的号，号对不上就丢，见 reducer.ts。
 export type SessionId = number & { readonly __session: unique symbol };
+export type CalendarRangeResult = CalendarDraftsResponse & { readonly seq: Seq };
 
 // 群历史、例行、会做的活三种按桶拉的列表各自的拉取状态。没有记录就是 idle。
 export type LoadStatus = "idle" | "loading" | "failed";
@@ -133,6 +135,7 @@ export type ContentBook = {
   // 用户在电脑页上点开的终端。点下去时会话还没报上来，先记号等 live_session；会话出现过又没了才清，openedAt 同上一个钟。
   // 从没报上来就收到 live_closed 是电脑拒开了，记成 refused 留给那台电脑的行说一句，再点一次就换掉。
   terminal: TerminalRecord | null;
+  rescheduling: Partial<Record<DraftId, true>>;
   stamps: Stamps;
 };
 
@@ -279,6 +282,8 @@ export type Action =
   | { type: "settings_set"; settings: Settings }
   | { type: "usage_loaded"; usage: UsageResponse }
   | { type: "content_loaded"; drafts: Draft[]; plans: ContentPlan[]; seq: Seq }
+  | { type: "draft_reschedule_started"; draftId: DraftId }
+  | { type: "draft_reschedule_finished"; draftId: DraftId }
   | { type: "accounts_loaded"; accounts: Account[]; computers: Computer[]; seq: Seq }
   | { type: "account_upserted"; account: Account; seq: Seq }
   | { type: "account_removed"; accountId: AccountId; seq: Seq }

@@ -5,6 +5,9 @@ import {
   Bot,
   BotId,
   BotShape,
+  CALENDAR_MAX_RANGE_DAYS,
+  CalendarDraftsQuery,
+  CalendarDraftsResponse,
   CreateBotRequest,
   GRANTABLE_SCOPES,
   ControlToAgent,
@@ -15,6 +18,7 @@ import {
   DecideSkillOfferRequest,
   DownlinkFrame,
   Draft,
+  DraftStatus,
   Group,
   GroupId,
   Handoff,
@@ -24,8 +28,11 @@ import {
   MetricSources,
   ProjectGoal,
   ProjectOfferPlatform,
+  RescheduleDraftRequest,
+  RescheduleDraftResponse,
   Routine,
   RoutineRun,
+  SCHEDULABLE_DRAFT_STATUSES,
   ServerPush,
   Skill,
   SkillChange,
@@ -38,6 +45,7 @@ import {
   UpdateRoutineRequest,
   UpdateTaskRequest,
   isValidTimeZone,
+  isSchedulableDraftStatus,
   landReported,
   resolveTimeZone,
   toolViewText,
@@ -1032,5 +1040,122 @@ describe("插件连接的状态", () => {
     );
     expect(ToolConnection.safeParse(connection).success, "不带状态的连接不是完整的").toBe(false);
     expect(ToolConnection.safeParse({ ...connection, status: "pending" }).success).toBe(false);
+  });
+});
+
+describe("草稿改期契约", () => {
+  it("只有 pending 和 approved 状态的草稿允许改期", () => {
+    expect(SCHEDULABLE_DRAFT_STATUSES).toEqual(["pending", "approved"]);
+    for (const status of DraftStatus.options) {
+      const expected = status === "pending" || status === "approved";
+      expect(isSchedulableDraftStatus(status), status).toBe(expected);
+    }
+  });
+
+  it("RescheduleDraftRequest 严格校验时间格式与可选 expectedScheduledAt", () => {
+    expect(RescheduleDraftRequest.safeParse({ scheduledAt: "2026-10-01T12:00:00.000Z" }).success).toBe(true);
+    expect(RescheduleDraftRequest.safeParse({ scheduledAt: null }).success).toBe(true);
+    expect(
+      RescheduleDraftRequest.safeParse({
+        scheduledAt: "2026-10-02T12:00:00.000Z",
+        expectedScheduledAt: "2026-10-01T12:00:00.000Z",
+      }).success,
+    ).toBe(true);
+    expect(
+      RescheduleDraftRequest.safeParse({
+        scheduledAt: "2026-10-02T12:00:00.000Z",
+        expectedScheduledAt: null,
+      }).success,
+    ).toBe(true);
+    expect(
+      RescheduleDraftRequest.safeParse({
+        scheduledAt: "2026-10-02T12:00:00.000Z",
+        expectedScheduledAt: "not-a-date",
+      }).success,
+    ).toBe(false);
+    expect(
+      RescheduleDraftRequest.safeParse({
+        scheduledAt: "2026-10-02T12:00:00.000Z",
+        expectedScheduledAt: "2026-10-01T12:00:00+08:00",
+      }).success,
+    ).toBe(false);
+    expect(RescheduleDraftRequest.safeParse({}).success).toBe(false);
+    expect(RescheduleDraftRequest.safeParse({ scheduledAt: "" }).success).toBe(false);
+    expect(RescheduleDraftRequest.safeParse({ scheduledAt: "not-a-date" }).success).toBe(false);
+    expect(RescheduleDraftRequest.safeParse({ scheduledAt: "2026-10-01T12:00:00+08:00" }).success).toBe(false);
+    expect(RescheduleDraftRequest.safeParse({ scheduledAt: null, status: "approved" }).success).toBe(false);
+  });
+
+  it("CalendarDraftsQuery 与 CalendarDraftsResponse 校验时间跨度与可选群组过滤", () => {
+    expect(
+      CalendarDraftsQuery.safeParse({
+        from: "2026-10-01T00:00:00.000Z",
+        to: "2026-10-31T23:59:59.999Z",
+      }).success,
+    ).toBe(true);
+    expect(
+      CalendarDraftsQuery.safeParse({
+        from: "2026-10-01T00:00:00.000Z",
+        to: "2026-10-31T23:59:59.999Z",
+        groupId: "grp_1",
+      }).success,
+    ).toBe(true);
+    expect(
+      CalendarDraftsQuery.safeParse({
+        from: "2026-10-10T00:00:00.000Z",
+        to: "2026-10-09T23:59:59.999Z",
+      }).success,
+    ).toBe(false);
+    const overSpan = new Date(Date.parse("2026-01-01T00:00:00.000Z") + (CALENDAR_MAX_RANGE_DAYS + 1) * 86_400_000);
+    expect(
+      CalendarDraftsQuery.safeParse({
+        from: "2026-01-01T00:00:00.000Z",
+        to: overSpan.toISOString(),
+      }).success,
+    ).toBe(false);
+    expect(CalendarDraftsQuery.safeParse({ from: "2026-10-01T00:00:00.000Z" }).success).toBe(false);
+    expect(
+      CalendarDraftsQuery.safeParse({
+        from: "2026-10-01T00:00:00.000Z",
+        to: "2026-10-08T00:00:00.000Z",
+        extra: "nope",
+      }).success,
+    ).toBe(false);
+
+    const draft = Draft.parse({
+      id: "d_cal_1",
+      groupId: "g1",
+      botId: "b1",
+      planId: null,
+      accountId: "a1",
+      platform: "x",
+      content: { kind: "post", title: "日历范围", text: "正文", images: [], github: null },
+      scheduledAt: "2026-10-01T12:00:00.000Z",
+      status: "approved",
+      edits: [],
+      failure: null,
+      createdAt: now,
+      decidedAt: now,
+    });
+    expect(CalendarDraftsResponse.parse({ drafts: [draft], truncated: false }).truncated).toBe(false);
+  });
+
+  it("RescheduleDraftResponse 解析返回草稿", () => {
+    const draft = Draft.parse({
+      id: "d1",
+      groupId: "g1",
+      botId: "b1",
+      planId: null,
+      accountId: "a1",
+      platform: "x",
+      content: { kind: "post", title: "预告", text: "明天发布", images: [], github: null },
+      scheduledAt: "2026-10-01T12:00:00.000Z",
+      status: "approved",
+      edits: [],
+      failure: null,
+      createdAt: now,
+      decidedAt: now,
+    });
+    expect(RescheduleDraftResponse.parse({ draft }).draft.scheduledAt).toBe("2026-10-01T12:00:00.000Z");
   });
 });

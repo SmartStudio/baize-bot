@@ -4,6 +4,7 @@ import {
   Bot,
   BotId,
   ComputerStatus,
+  DraftStatus,
   Group,
   GroupId,
   GrantTarget,
@@ -11,6 +12,7 @@ import {
   MessageBody,
   MessageId,
   Notice,
+  Platform,
   Timestamp,
   ServerPush,
   RunId,
@@ -41,6 +43,7 @@ import {
   seedManyPreferences,
   restoreAssistant,
   resetToday,
+  seedCalendarDrafts,
   seedProjectGoal,
   seedProjectMetrics,
   seedProjectPage,
@@ -96,6 +99,28 @@ const LegacyDescriptionRequest = z.object({ botId: BotId, description: z.string(
 const ManyPreferencesRequest = z.object({ botId: BotId, count: z.number().int().min(1).max(100) }).strict();
 const ComputerStatusRequest = z.object({ status: ComputerStatus }).strict();
 const PushRefusalRequest = z.object({ refused: z.boolean() }).strict();
+const CalendarSeedRequest = z
+  .object({
+    groupId: GroupId.optional(),
+    planTitle: z.string().min(1).max(60).optional(),
+    clearExisting: z.boolean().optional(),
+    drafts: z
+      .array(
+        z
+          .object({
+            id: z.string().min(1),
+            platform: Platform,
+            title: z.string().min(1).max(100),
+            text: z.string().min(1).max(1000),
+            status: DraftStatus,
+            scheduledAt: Timestamp.nullable(),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(20),
+  })
+  .strict();
 const activeTurns = new Map<GroupId, Extract<ServerPush, { type: "group_turn" }>>();
 const turnEpochs = new Map<GroupId, number>();
 
@@ -190,6 +215,18 @@ export const testRoutes: Route = async ({ req, res, path, method, push }) => {
       const approval = addTodayApproval(parsed.data.title);
       push({ type: "approval_updated", approval });
       send(res, 204);
+    }
+    return true;
+  }
+
+  if (method === "POST" && path === "/api/test/calendar/seed") {
+    const parsed = CalendarSeedRequest.safeParse(await readBody(req));
+    if (!parsed.success) send(res, 400, { error: "日历测试数据参数不对" });
+    else {
+      const seeded = seedCalendarDrafts(parsed.data);
+      for (const draft of seeded.drafts) push({ type: "draft_updated", draft });
+      if (seeded.plan !== null) push({ type: "plan_updated", plan: seeded.plan });
+      send(res, 201, seeded);
     }
     return true;
   }
