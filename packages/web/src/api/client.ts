@@ -20,6 +20,7 @@ import {
   BotProfileResponse,
   BotTemplate,
   BrandResponse,
+  CalendarDraftsResponse,
   CreateBotResponse,
   ToolListResponse,
   ToolResponse,
@@ -39,6 +40,7 @@ import {
   PreferenceResponse,
   MessageResponse,
   RegisterResponse,
+  RescheduleDraftResponse,
   RoutineListResponse,
   RoutineResponse,
   SendMessageResponse,
@@ -52,6 +54,7 @@ import {
   type AccountId,
   type ApprovePlanRequest,
   type DecideDraftRequest,
+  type RescheduleDraftRequest,
   type UpdateAccountRequest,
   type CreateAccountRequest,
   type ApprovalId,
@@ -62,6 +65,7 @@ import {
   type BotShape,
   type BotId,
   type BrandBook,
+  type CalendarDraftsQuery,
   type ExportTemplateRequest,
   type ChecklistItem,
   type ProjectGoal,
@@ -144,6 +148,31 @@ const sendWith = async (
   return res;
 };
 
+const sendWithSignals = async (
+  sessionSignal: AbortSignal | undefined,
+  requestSignal: AbortSignal | undefined,
+  method: Method,
+  path: string,
+  body?: unknown,
+): Promise<Response> => {
+  if (requestSignal === undefined) return sendWith(sessionSignal, method, path, body);
+  if (sessionSignal === undefined) return sendWith(requestSignal, method, path, body);
+  const combined = new AbortController();
+  const abort = () => combined.abort();
+  if (sessionSignal.aborted || requestSignal.aborted) {
+    combined.abort();
+    return sendWith(combined.signal, method, path, body);
+  }
+  sessionSignal.addEventListener("abort", abort, { once: true });
+  requestSignal.addEventListener("abort", abort, { once: true });
+  try {
+    return await sendWith(combined.signal, method, path, body);
+  } finally {
+    sessionSignal.removeEventListener("abort", abort);
+    requestSignal.removeEventListener("abort", abort);
+  }
+};
+
 const json = async <S extends z.ZodTypeAny>(schema: S, res: Response): Promise<z.output<S>> => {
   const parsed: unknown = schema.parse(await res.json());
   return parsed as z.output<S>;
@@ -216,6 +245,16 @@ export const createApi = (signal?: AbortSignal) => {
       json(DecideApprovalResponse, await send("POST", `/approvals/${encodeURIComponent(id)}`, request)),
     decideDraft: async (id: DraftId, request: DecideDraftRequest) =>
       json(DecideDraftResponse, await send("POST", `/drafts/${encodeURIComponent(id)}`, request)),
+    rescheduleDraft: async (id: DraftId, request: RescheduleDraftRequest) =>
+      json(RescheduleDraftResponse, await send("PATCH", `/drafts/${encodeURIComponent(id)}/schedule`, request)),
+    calendarDrafts: async (query: CalendarDraftsQuery, requestSignal?: AbortSignal) => {
+      const params = new URLSearchParams({ from: query.from, to: query.to });
+      if (query.groupId !== undefined) params.set("groupId", query.groupId);
+      return json(
+        CalendarDraftsResponse,
+        await sendWithSignals(signal, requestSignal, "GET", `/drafts/calendar?${params.toString()}`),
+      );
+    },
     approvePlan: async (id: ContentPlanId, request: ApprovePlanRequest) =>
       json(ApprovePlanResponse, await send("POST", `/plans/${encodeURIComponent(id)}/approve`, request)),
     returnPlan: async (id: ContentPlanId) =>
