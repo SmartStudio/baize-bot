@@ -163,6 +163,7 @@ export function toRoutine(
     name: row.name,
     instruction: row.instruction,
     triggers: row.triggers,
+    timezone: row.timezone,
     onFailure: row.onFailure,
     groupId: row.groupId,
     purpose: row.purpose,

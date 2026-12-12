@@ -78,7 +78,7 @@ export class RoutineScheduler {
     await alignUnfired(this.#options.db, row, now);
     for (const [index, trigger] of row.triggers.entries()) {
       if (trigger.kind !== "cron" || trigger.lastFiredAt === null) continue;
-      const due = dueMoment(trigger.expr, new Date(trigger.lastFiredAt), now);
+      const due = dueMoment(trigger.expr, new Date(trigger.lastFiredAt), now, row.timezone);
       if (due === null) continue;
       if (row.state !== "on") {
         await advanceCronTrigger(this.#options.db, row.id, index, trigger, due);

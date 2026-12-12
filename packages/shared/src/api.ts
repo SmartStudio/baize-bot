@@ -3,6 +3,7 @@ import { McpHttpUrl } from "./mcp-discovery.js";
 import { LiveId } from "./live-id.js";
 import { LiveSession } from "./live.js";
 import { PokerTableView } from "./poker.js";
+import { DEFAULT_TIMEZONE, TimeZone } from "./timezone.js";
 import {
   Account,
   AttachmentId,
@@ -286,6 +287,7 @@ export const CreateRoutineRequest = z.object({
   name: z.string().min(1).max(40),
   instruction: z.string().min(1).max(4000),
   triggers: z.array(TriggerInput).max(10),
+  timezone: TimeZone.default(DEFAULT_TIMEZONE),
   onFailure: OnFailure,
   groupId: GroupId.nullable().optional(),
   purpose: ModelPurpose.optional(),
@@ -311,7 +313,9 @@ export type UpdateRoutineRequest = z.infer<typeof UpdateRoutineRequest>;
 // POST /api/messages/:id/routine-offer  例行确认卡点「加上」或「不要」。消息不是 routine_offer 404，已有结论 409。
 // add 按卡上的字段建例行（状态 on），把卡的 status 改成 added、routineId 指向它并重推那条 message，再推 routine_updated；
 // 执行者不在目标项目群里 400，卡留在 offered。dismiss 只改 status，routine 回 null。
-export const DecideRoutineOfferRequest = z.object({ decision: z.enum(["add", "dismiss"]) }).strict();
+export const DecideRoutineOfferRequest = z
+  .object({ decision: z.enum(["add", "dismiss"]), timezone: TimeZone.optional() })
+  .strict();
 export type DecideRoutineOfferRequest = z.infer<typeof DecideRoutineOfferRequest>;
 export const DecideRoutineOfferResponse = z.object({ message: Message, routine: Routine.nullable() });
 export type DecideRoutineOfferResponse = z.infer<typeof DecideRoutineOfferResponse>;

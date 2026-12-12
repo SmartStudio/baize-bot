@@ -92,6 +92,7 @@ import {
   type Routine,
   type RoutineId,
   type TaskId,
+  type TimeZone,
   type ToolConnection,
   type ToolConnectionId,
   type TopicTask,
@@ -99,6 +100,7 @@ import {
   type UpdateBrandRequest,
   type UpdateRoutineRequest,
 } from "@baize/shared";
+import { browserTimeZone } from "../components/routines/timezone.js";
 
 // 授权要整页跳去平台再跳回来，fetch 跟不了，给的是地址，界面拿它当链接。
 export const oauthStartUrl = (platform: OAuthPlatform): string => `/api/oauth/${encodeURIComponent(platform)}/start`;
@@ -250,8 +252,19 @@ export const createApi = (signal?: AbortSignal) => {
     resumeBot: async (id: BotId): Promise<Bot> =>
       (await json(BotResponse, await send("POST", `/bots/${encodeURIComponent(id)}/resume`))).bot,
     routines: async () => json(RoutineListResponse, await send("GET", "/routines")),
-    createRoutine: async (botId: BotId, body: CreateRoutineRequest): Promise<Routine> =>
-      (await json(RoutineResponse, await send("POST", `/bots/${encodeURIComponent(botId)}/routines`, body))).routine,
+    createRoutine: async (
+      botId: BotId,
+      body: Omit<CreateRoutineRequest, "timezone"> & { timezone?: TimeZone },
+    ): Promise<Routine> =>
+      (
+        await json(
+          RoutineResponse,
+          await send("POST", `/bots/${encodeURIComponent(botId)}/routines`, {
+            ...body,
+            timezone: body.timezone ?? browserTimeZone(),
+          }),
+        )
+      ).routine,
     updateRoutine: async (id: RoutineId, patch: UpdateRoutineRequest): Promise<Routine> =>
       (await json(RoutineResponse, await send("PATCH", `/routines/${encodeURIComponent(id)}`, patch))).routine,
     deleteRoutine: async (id: RoutineId) => {
@@ -281,10 +294,18 @@ export const createApi = (signal?: AbortSignal) => {
         DecideTeamOfferResponse,
         await send("POST", `/messages/${encodeURIComponent(messageId)}/team-offer`, request),
       ),
-    decideRoutineOffer: async (messageId: MessageId, decision: DecideRoutineOfferRequest["decision"]) =>
+    decideRoutineOffer: async (
+      messageId: MessageId,
+      decision: DecideRoutineOfferRequest["decision"],
+      timezone?: TimeZone,
+    ) =>
       json(
         DecideRoutineOfferResponse,
-        await send("POST", `/messages/${encodeURIComponent(messageId)}/routine-offer`, { decision }),
+        await send(
+          "POST",
+          `/messages/${encodeURIComponent(messageId)}/routine-offer`,
+          decision === "add" && timezone !== undefined ? { decision, timezone } : { decision },
+        ),
       ),
     reportMetric: async (groupId: GroupId, value: number): Promise<TopicTask> =>
       (await json(UpdateTaskResponse, await send("POST", `/projects/${encodeURIComponent(groupId)}/metric`, { value })))

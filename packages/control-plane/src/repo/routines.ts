@@ -1,5 +1,6 @@
 import {
   BotId,
+  DEFAULT_TIMEZONE,
   GroupId,
   MAX_ROUTINE_RUNS,
   RoutineId,
@@ -10,6 +11,7 @@ import {
   type RoutineBoundary,
   type RoutineRunStatus as RoutineRunStatusSchema,
   type RoutineState,
+  type TimeZone,
   type TriggerInput,
 } from "@baize/shared";
 import { randomBytes } from "node:crypto";
@@ -166,6 +168,7 @@ export type RoutineInput = {
   readonly name: string;
   readonly instruction: string;
   readonly triggers: readonly TriggerInput[];
+  readonly timezone?: TimeZone | undefined;
   readonly onFailure: OnFailure;
   /** null 或不给是发进 Bot 的单聊。 */
   readonly groupId?: GroupId | null | undefined;
@@ -205,6 +208,7 @@ export async function createRoutine(
       name: input.name,
       instruction: input.instruction,
       triggers: mergeTriggers([], input.triggers, now()),
+      timezone: input.timezone ?? DEFAULT_TIMEZONE,
       onFailure: input.onFailure,
       groupId: input.groupId ?? null,
       purpose: input.purpose ?? "plan",
@@ -270,6 +274,7 @@ export async function updateRoutine(
   const patch: Partial<typeof routines.$inferInsert> = {};
   if (input.name !== undefined) patch.name = input.name;
   if (input.instruction !== undefined) patch.instruction = input.instruction;
+  if (input.timezone !== undefined) patch.timezone = input.timezone;
   if (input.onFailure !== undefined) patch.onFailure = input.onFailure;
   if (input.purpose !== undefined) patch.purpose = input.purpose;
   if (input.state !== undefined) patch.state = input.state;
@@ -298,7 +303,15 @@ export async function updateRoutine(
       patch.botId = executor;
       patch.groupId = placed.groupId;
     }
-    if (input.triggers !== undefined) patch.triggers = mergeTriggers(locked.triggers, input.triggers, now());
+    const timezoneChanged = input.timezone !== undefined && input.timezone !== locked.timezone;
+    if (input.triggers !== undefined) {
+      patch.triggers = mergeTriggers(locked.triggers, input.triggers, now(), timezoneChanged);
+    } else if (timezoneChanged && locked.triggers.some((trigger) => trigger.kind === "cron")) {
+      const baseline = now().toISOString();
+      patch.triggers = locked.triggers.map((trigger) =>
+        trigger.kind === "cron" ? { kind: "cron" as const, expr: trigger.expr, lastFiredAt: baseline } : trigger,
+      );
+    }
     if (Object.keys(patch).length === 0) return "ok";
     const updated = await tx
       .update(routines)
@@ -432,6 +445,7 @@ function mergeTriggers(
   existing: readonly StoredTrigger[],
   inputs: readonly TriggerInput[],
   now: Date,
+  resetCronCursor = false,
 ): StoredTrigger[] {
   const firedByExpr = new Map(
     existing.flatMap((one) => (one.kind === "cron" ? [[one.expr, one.lastFiredAt] as const] : [])),
@@ -439,7 +453,11 @@ function mergeTriggers(
   const unclaimed = new Set(existing.flatMap((one) => (one.kind === "webhook" ? [one.token] : [])));
   return inputs.map((input) => {
     if (input.kind === "cron")
-      return { kind: "cron", expr: input.expr, lastFiredAt: firedByExpr.get(input.expr) ?? now.toISOString() };
+      return {
+        kind: "cron",
+        expr: input.expr,
+        lastFiredAt: resetCronCursor ? now.toISOString() : (firedByExpr.get(input.expr) ?? now.toISOString()),
+      };
     if (input.token !== undefined && unclaimed.delete(input.token)) return { kind: "webhook", token: input.token };
     return { kind: "webhook", token: newWebhookToken() };
   });

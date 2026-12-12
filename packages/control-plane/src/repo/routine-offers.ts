@@ -1,9 +1,11 @@
 import {
+  DEFAULT_TIMEZONE,
   RoutineId,
   type Message,
   type MessageBody,
   type MessageId,
   type Routine,
+  type TimeZone,
   type UserId,
   type Viewer,
 } from "@baize/shared";
@@ -61,6 +63,7 @@ export async function decideRoutineOffer(
   offer: RoutineOfferMessage,
   decision: "add" | "dismiss",
   now: () => Date,
+  timezone: TimeZone = DEFAULT_TIMEZONE,
 ): Promise<DecideRoutineOfferResult> {
   if (decision === "dismiss") {
     const message = await settleOffer(db, offer, { ...offer.body, status: "dismissed" });
@@ -89,6 +92,7 @@ export async function decideRoutineOffer(
         name: body.name,
         instruction: body.instruction,
         triggers: [{ kind: "cron", expr: body.cron, lastFiredAt: now().toISOString() }],
+        timezone,
         onFailure: "stop_and_tell",
         groupId: body.groupId,
         purpose: body.purpose,

@@ -50,6 +50,7 @@ import {
   type UpdateRoutineRequest,
   type UpdateToolRequest,
   type TaskId,
+  type TimeZone,
   type TopicTask,
   type User,
 } from "@baize/shared";
@@ -150,7 +151,11 @@ export type AppActions = {
   updateBrand: (body: UpdateBrandRequest) => Promise<void>;
   decidePreferenceOffer: (messageId: MessageId, decision: DecidePreferenceOfferRequest["decision"]) => Promise<void>;
   decideSkillOffer: (messageId: MessageId, decision: DecideSkillOfferRequest["decision"]) => Promise<void>;
-  decideRoutineOffer: (messageId: MessageId, decision: DecideRoutineOfferRequest["decision"]) => Promise<void>;
+  decideRoutineOffer: (
+    messageId: MessageId,
+    decision: DecideRoutineOfferRequest["decision"],
+    timezone?: TimeZone,
+  ) => Promise<void>;
   // 打开群页或项目页算看过这个群里例行的结果（D3），连续三次没看例行自己停。
   markSeen: (groupId: GroupId) => Promise<void>;
   markNoticesRead: () => Promise<void>;
@@ -816,10 +821,15 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         },
       ),
       decideRoutineOffer: signedIn(
-        async ({ api, put }, messageId: MessageId, decision: DecideRoutineOfferRequest["decision"]) => {
+        async (
+          { api, put },
+          messageId: MessageId,
+          decision: DecideRoutineOfferRequest["decision"],
+          timezone?: TimeZone,
+        ) => {
           const seq = nextSeq();
           try {
-            const res = await api.decideRoutineOffer(messageId, decision);
+            const res = await api.decideRoutineOffer(messageId, decision, timezone);
             put({ type: "message_upserted", message: res.message, seq });
             if (res.routine !== null) put({ type: "routine_upserted", routine: res.routine, seq });
           } catch (cause) {

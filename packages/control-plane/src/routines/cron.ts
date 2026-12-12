@@ -1,20 +1,27 @@
+import { DEFAULT_TIMEZONE, isValidTimeZone } from "@baize/shared";
 import { Cron } from "croner";
 
-/** 五段 cron，服务器本地时区。六段带秒的表达式在这里直接报错，调度器最细就是分钟。 */
-const CRON_MODE = { mode: "5-part" } as const;
+function cronOptions(timezone: string) {
+  if (!isValidTimeZone(timezone)) return null;
+  return { mode: "5-part" as const, timezone };
+}
 
 /** 解得开、而且今后还会响。「2 月 30 号」这种解得开但永远不到点的，收下来只是一条永远不跑的例行任务。 */
-export function isValidCron(expr: string): boolean {
+export function isValidCron(expr: string, timezone: string = DEFAULT_TIMEZONE): boolean {
+  const options = cronOptions(timezone);
+  if (options === null) return false;
   try {
-    return new Cron(expr, CRON_MODE).nextRun() !== null;
+    return new Cron(expr, options).nextRun() !== null;
   } catch {
     return false;
   }
 }
 
-export function nextMoment(expr: string, after: Date): Date | null {
+export function nextMoment(expr: string, after: Date, timezone: string = DEFAULT_TIMEZONE): Date | null {
+  const options = cronOptions(timezone);
+  if (options === null) return null;
   try {
-    return new Cron(expr, CRON_MODE).nextRun(after);
+    return new Cron(expr, options).nextRun(after);
   } catch {
     return null;
   }
@@ -27,9 +34,15 @@ export function nextMoment(expr: string, after: Date): Date | null {
  * croner 的 `previousRuns` 先把参考时刻截到整秒再取严格早于它的那一个，所以参考时刻往后推一秒，
  * 恰好落在整分上的 `now` 自己才算数；五段 cron 的时刻都在整分上，推一秒不会跨到下一个。
  */
-export function dueMoment(expr: string, after: Date, now: Date): Date | null {
-  const [latest] = new Cron(expr, CRON_MODE).previousRuns(1, new Date(now.getTime() + 1000));
-  if (latest === undefined) return null;
-  if (latest.getTime() > now.getTime()) return null;
-  return latest.getTime() > after.getTime() ? latest : null;
+export function dueMoment(expr: string, after: Date, now: Date, timezone: string = DEFAULT_TIMEZONE): Date | null {
+  const options = cronOptions(timezone);
+  if (options === null) return null;
+  try {
+    const [latest] = new Cron(expr, options).previousRuns(1, new Date(now.getTime() + 1000));
+    if (latest === undefined) return null;
+    if (latest.getTime() > now.getTime()) return null;
+    return latest.getTime() > after.getTime() ? latest : null;
+  } catch {
+    return null;
+  }
 }

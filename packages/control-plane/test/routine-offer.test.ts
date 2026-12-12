@@ -161,8 +161,11 @@ async function advisoryWaiters(): Promise<number> {
 /** 删 Bot 拿完排他锁、锁 open run 的那条。 */
 const DELETE_LOCKS_RUNS = /^select "id" from "runs" .*for update/;
 
-const decide = (client: ApiClient, messageId: string, decision: "add" | "dismiss") =>
-  client.post(`/api/messages/${messageId}/routine-offer`, { decision });
+const decide = (client: ApiClient, messageId: string, decision: "add" | "dismiss", timezone?: string) =>
+  client.post(
+    `/api/messages/${messageId}/routine-offer`,
+    timezone === undefined ? { decision } : { decision, timezone },
+  );
 
 it("确认卡没点加上时不建例行", async () => {
   const s = await session();
@@ -455,6 +458,36 @@ it("方案卡点开始先拿主助理的共享锁，主助理被排他锁住时�
     exclusive?.release();
     claim?.release();
     await exclusive?.finished;
+    s.close();
+  }
+});
+
+it("例行确认卡点加上时支持传入 timezone，缺省 Asia/Shanghai，非法时区回 400", async () => {
+  const s = await session();
+  try {
+    await offerFrom(s, s.assistant, weeklyOffer(s, { name: "美东周报" }));
+    const nyCard = await onlyCard(s);
+
+    const invalid = await decide(s.client, nyCard.id, "add", "Invalid/Zone");
+    expect(invalid.status).toBe(400);
+    expect(await routines(s.client)).toEqual([]);
+    const stillOffered = await onlyCard(s);
+    expect(stillOffered.body.status).toBe("offered");
+
+    const added = await decide(s.client, nyCard.id, "add", "America/New_York");
+    expect(added.status).toBe(200);
+    const body = DecideRoutineOfferResponse.parse(await added.json());
+    expect(body.routine?.timezone).toBe("America/New_York");
+
+    await offerFrom(s, s.assistant, weeklyOffer(s, { name: "默认周报" }));
+    const cards = await offerCards(s.client, s.assistant.groupId);
+    const defaultCard = cards.find((card) => card.body.name === "默认周报");
+    expect(defaultCard).toBeDefined();
+    if (defaultCard === undefined) return;
+    const addedDefault = await decide(s.client, defaultCard.id, "add");
+    expect(addedDefault.status).toBe(200);
+    expect(DecideRoutineOfferResponse.parse(await addedDefault.json()).routine?.timezone).toBe("Asia/Shanghai");
+  } finally {
     s.close();
   }
 });
