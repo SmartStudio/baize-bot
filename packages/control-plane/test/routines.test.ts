@@ -140,13 +140,51 @@ describe("消息用途", () => {
 });
 
 describe("例行任务到点触发", () => {
+  it.each(["创建", "修改"])("%s后第一次扫描已过整分，到点只跑一次", async (action) => {
+    const owner = await ownerWithBot();
+    clock = new Date(Math.floor(clock.getTime() / 60_000) * 60_000 + 50_000);
+    const routine = await makeRoutine(owner, action === "创建" ? {} : { triggers: [{ kind: "webhook" }] });
+    if (action === "修改") {
+      const response = await owner.client.patch(`/api/routines/${routine.id}`, {
+        triggers: [{ kind: "cron", expr: "* * * * *" }],
+      });
+      expect(response.status).toBe(200);
+    }
+    const due = new Date(clock.getTime() + 10_000);
+    clock = new Date(clock.getTime() + 20_000);
+    await server.server.routines.tick();
+    await server.server.routines.tick();
+    expect((await runsOf(routine.id)).map((run) => new Date(run.started_at))).toEqual([due]);
+  });
+
+  it("写指令失败也回滚游标，下一次扫描重试同一刻且只派一次", async () => {
+    const owner = await ownerWithBot();
+    const routine = await makeRoutine(owner);
+    const gated = gatedDb(database.sql);
+    const live = await startTestServer(gated.db, {}, { now: () => clock, intervalMs: 60 * 60 * 1000 });
+    try {
+      await live.server.routines.tick();
+      const before = await storedTriggers(routine.id);
+      const gate = gated.arm(/insert into "messages"/i, "fail", owner.groupId);
+      advanceOneMinute();
+      await live.server.routines.tick();
+      await gate.reached;
+      expect(await runsOf(routine.id)).toHaveLength(0);
+      expect(await storedTriggers(routine.id), "记录和游标同时回滚").toEqual(before);
+      await live.server.routines.tick();
+      await live.server.routines.tick();
+      expect(await runsOf(routine.id)).toHaveLength(1);
+    } finally {
+      await live.close();
+    }
+  });
+
   it("到点跑一次：群里多两条消息，活派了下去", async () => {
     const owner = await ownerWithBot();
     const agent = await online(owner);
 
     try {
       const routine = await makeRoutine(owner, { purpose: "fast" });
-      // 第一遍只把从没触发过的游标对齐到现在。新建的例行任务不该立刻跑一次。
       await server.server.routines.tick();
       expect(await runsOf(routine.id), "刚建好还没到过点").toHaveLength(0);
 
@@ -2065,6 +2103,8 @@ describe("修复五轮：裁剪和删例行经外键改 runs 的锁序、同刻�
     });
     // 这一条的时钟得落在真实时间之前：试跑按真实时间落记录，cron 那条才排在它们前面、第 21 条进来时被挤出前 20 条。
     let past = new Date(Date.now() - 120_000);
+    await setCronCursor(routine.id, 0, past);
+    await setCronCursor(routine.id, 1, past);
     const gated = gatedDb(database.sql);
     const live = await startTestServer(gated.db, {}, { now: () => past, intervalMs: 60 * 60 * 1000 });
     const later = await startTestServer(database.db, {}, { now: () => past, intervalMs: 60 * 60 * 1000 });
@@ -2073,7 +2113,7 @@ describe("修复五轮：裁剪和删例行经外键改 runs 的锁序、同刻�
     expect((await client.login(owner.email, PASSWORD)).status).toBe(200);
     const { agent } = await helloAgent(live.server.port, owner.computer.computerId, owner.computer.token);
     // 第一个调度器推完第一个触发器的游标、跑完这一刻，停在推第二个触发器游标之前：另一个进程这时认领第二个。
-    const claims = /update "routines" set "triggers"/i;
+    const claims = /pg_advisory_xact_lock_shared/i;
     let gate = gated.arm(claims, "before", routine.id);
     let first: Promise<void> | undefined;
     try {
@@ -2288,6 +2328,7 @@ describe("修复六轮：同群其他成员的 run 也引用运行记录，裁�
     const owner = await ownerWithBot();
     const routine = await makeRoutine(owner);
     let past = new Date(Date.now() - 120_000);
+    await setCronCursor(routine.id, 0, past);
     const live = await startTestServer(database.db, {}, { now: () => past, intervalMs: 60 * 60 * 1000 });
     try {
       await live.server.routines.tick();

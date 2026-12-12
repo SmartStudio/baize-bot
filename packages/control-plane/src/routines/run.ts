@@ -17,10 +17,8 @@ import {
   failRoutineRun,
   loadRoutine,
   noteRoutineRun,
-  OVER_BUDGET_NOTE,
   openRoutineRun,
   pushRoutineUpdated,
-  recordStoppedRoutineRun,
   routineRunOfRun,
   settleRoutineRun,
   trimRoutineRuns,
@@ -79,17 +77,10 @@ export async function runRoutine(
 ): Promise<Routine | null> {
   // D13：超预算只停自动触发（到点和 webhook），试跑是用户当面点的，照跑。记一条 stopped 让他看得到为什么没跑，
   // 不改例行状态，这条也不算进三次没人看（autoPauseIfUnseen 按 note 排除）：下个月或者调高预算后它接着按点跑。
-  if (origin !== "trial" && (await isOverBudget(deps.db, ownerId, at))) {
-    await recordStoppedRoutineRun(deps.db, row.id, at, OVER_BUDGET_NOTE);
-    await trimRoutineRuns(deps.db, row.id);
-    const loaded = await loadRoutine(deps.db, RoutineId.parse(row.id));
-    if (loaded === null) return null;
-    deps.push.push(loaded.ownerId, { type: "routine_updated", routine: loaded.routine });
-    return loaded.routine;
-  }
+  const mode = origin !== "trial" && (await isOverBudget(deps.db, ownerId, at)) ? "over_budget" : "dispatch";
   const opened = await deps.db.transaction(async (tx) => {
-    const run = await openRoutineRun(tx, row.id, at, origin);
-    if (run === null) return null;
+    const run = await openRoutineRun(tx, row.id, at, origin, mode);
+    if (run === null || run === "stopped") return run;
     const instruction = await appendMessage(tx, run.groupId, {
       kind: "user",
       text: run.row.instruction,
@@ -98,6 +89,13 @@ export async function runRoutine(
     return { ...run, instruction };
   });
   if (opened === null) return null;
+  if (opened === "stopped") {
+    await trimRoutineRuns(deps.db, row.id);
+    const loaded = await loadRoutine(deps.db, RoutineId.parse(row.id));
+    if (loaded === null) return null;
+    deps.push.push(loaded.ownerId, { type: "routine_updated", routine: loaded.routine });
+    return loaded.routine;
+  }
   const { groupId, row: current } = opened;
   deps.push.push(ownerId, { type: "message", message: opened.instruction });
 

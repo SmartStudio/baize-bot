@@ -189,6 +189,7 @@ export async function createRoutine(
   ownerId: UserId,
   botId: BotId,
   input: RoutineInput,
+  now: () => Date,
 ): Promise<CreateRoutineResult> {
   return db.transaction(async (tx) => {
     await shareBotRunsLock(tx, botId);
@@ -203,7 +204,7 @@ export async function createRoutine(
       botId,
       name: input.name,
       instruction: input.instruction,
-      triggers: mergeTriggers([], input.triggers),
+      triggers: mergeTriggers([], input.triggers, now()),
       onFailure: input.onFailure,
       groupId: input.groupId ?? null,
       purpose: input.purpose ?? "plan",
@@ -264,6 +265,7 @@ export async function updateRoutine(
   ownerId: UserId,
   routineId: RoutineId,
   input: RoutineUpdate,
+  now: () => Date,
 ): Promise<UpdateRoutineResult> {
   const patch: Partial<typeof routines.$inferInsert> = {};
   if (input.name !== undefined) patch.name = input.name;
@@ -296,7 +298,7 @@ export async function updateRoutine(
       patch.botId = executor;
       patch.groupId = placed.groupId;
     }
-    if (input.triggers !== undefined) patch.triggers = mergeTriggers(locked.triggers, input.triggers);
+    if (input.triggers !== undefined) patch.triggers = mergeTriggers(locked.triggers, input.triggers, now());
     if (Object.keys(patch).length === 0) return "ok";
     const updated = await tx
       .update(routines)
@@ -426,14 +428,18 @@ async function lockRunsOfRecords(tx: Tx, routineRunIds: readonly string[]): Prom
  * cron 的 `lastFiredAt` 按表达式对上就留着：改个名字重发一遍整份触发器，调度游标不该跟着归零。
  * webhook 的 token 带着这条例行任务已有的那个就保留，不带或对不上就换新，一个 token 只认领一次。
  */
-function mergeTriggers(existing: readonly StoredTrigger[], inputs: readonly TriggerInput[]): StoredTrigger[] {
+function mergeTriggers(
+  existing: readonly StoredTrigger[],
+  inputs: readonly TriggerInput[],
+  now: Date,
+): StoredTrigger[] {
   const firedByExpr = new Map(
     existing.flatMap((one) => (one.kind === "cron" ? [[one.expr, one.lastFiredAt] as const] : [])),
   );
   const unclaimed = new Set(existing.flatMap((one) => (one.kind === "webhook" ? [one.token] : [])));
   return inputs.map((input) => {
     if (input.kind === "cron")
-      return { kind: "cron", expr: input.expr, lastFiredAt: firedByExpr.get(input.expr) ?? null };
+      return { kind: "cron", expr: input.expr, lastFiredAt: firedByExpr.get(input.expr) ?? now.toISOString() };
     if (input.token !== undefined && unclaimed.delete(input.token)) return { kind: "webhook", token: input.token };
     return { kind: "webhook", token: newWebhookToken() };
   });
@@ -593,7 +599,7 @@ export async function listCronRoutines(db: Db): Promise<OwnedRoutine[]> {
  * 其间一个 PATCH 整份换掉 triggers，同一个下标上可能已经是另一个触发器了。
  */
 export async function advanceCronTrigger(
-  db: Db,
+  db: Db | Tx,
   routineId: string,
   index: number,
   trigger: { readonly expr: string; readonly lastFiredAt: string | null },
@@ -622,7 +628,8 @@ export async function advanceCronTrigger(
  * cron：到点，例行不是 on 就不跑，同一刻只落一条记录。webhook：外部调用，不是 on 也不跑。
  * trial：用户点的试跑，停着也照跑。
  */
-export type RunOrigin = "cron" | "webhook" | "trial";
+export type RunOrigin =
+  "webhook" | "trial" | { readonly index: number; readonly trigger: Extract<StoredTrigger, { kind: "cron" }> };
 
 export type OpenedRoutineRun = {
   readonly id: string;
@@ -648,22 +655,32 @@ export async function openRoutineRun(
   routineId: string,
   startedAt: Date,
   origin: RunOrigin,
-): Promise<OpenedRoutineRun | null> {
+  mode: "dispatch" | "over_budget",
+): Promise<OpenedRoutineRun | "stopped" | null> {
   await lockRoutineKey(tx, routineId, "shared");
   let current = await lockExecutor(tx, routineId, shareBotRunsLock);
   if (current === null) return null;
   if (origin !== "trial") {
-    if ((await lockRoutines(tx, eq(routines.id, routineId))).length === 0) return null;
+    // 推游标也会锁例行行，必须排在执行者锁之后，且与运行记录、指令同进退。
+    if (origin === "webhook") {
+      if ((await lockRoutines(tx, eq(routines.id, routineId))).length === 0) return null;
+    } else if (!(await advanceCronTrigger(tx, routineId, origin.index, origin.trigger, startedAt))) return null;
     current = await selectRoutine(tx, eq(routines.id, routineId));
     if (current === null || current.row.state !== "on") return null;
   }
-  if (origin === "cron") {
+  if (typeof origin === "object") {
     const [sameMoment] = await tx
       .select({ id: routineRuns.id })
       .from(routineRuns)
       .where(and(eq(routineRuns.routineId, routineId), eq(routineRuns.startedAt, startedAt)))
       .limit(1);
     if (sameMoment !== undefined) return null;
+  }
+  if (mode === "over_budget") {
+    await tx
+      .insert(routineRuns)
+      .values({ id: newId(), routineId, startedAt, status: "stopped", note: OVER_BUDGET_NOTE });
+    return "stopped";
   }
   // 群解散时例行已经停了，恢复或试跑也不往解散的群里落。
   const target =
@@ -777,11 +794,6 @@ export async function routineRunOfRun(db: Db | Tx, runId: string): Promise<Routi
     .where(eq(runs.id, runId))
     .limit(1);
   return row ?? null;
-}
-
-/** 没派活的一次：落库就是 stopped，不经过 running，也没有 run 行记账。 */
-export async function recordStoppedRoutineRun(db: Db, routineId: string, startedAt: Date, note: string): Promise<void> {
-  await db.insert(routineRuns).values({ id: newId(), routineId, startedAt, status: "stopped", note });
 }
 
 // 开头那句状态短句：不以 ¥ 开头，自己不带「 · 」。

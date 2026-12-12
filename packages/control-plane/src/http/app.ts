@@ -197,6 +197,7 @@ import { createTeamOfferRoutes } from "./routes/team-offers.js";
 import { log } from "../log.js";
 
 export type AppDeps = {
+  readonly scheduleNow: () => Date;
   readonly db: Db;
   readonly hub: PushHub;
   readonly agents: AgentHub;
@@ -280,7 +281,7 @@ export function createApp(deps: AppDeps): Hono<Env> & { closeMcpClients(): Promi
   app.route("/api", createPreferenceRoutes({ db, push: hub, agents }));
   app.route("/api", createBrandRoutes(brandDeps));
   app.route("/api", createTeamOfferRoutes({ db, hub, agents }));
-  app.route("/api", createRoutineOfferRoutes({ db, push: hub }));
+  app.route("/api", createRoutineOfferRoutes({ db, push: hub, scheduleNow: deps.scheduleNow }));
   app.route("/api", createSeenRoutes({ db, push: hub }));
   app.route("/api", createPrivacyRoutes({ db, push: hub, agents }));
   app.route("/api", createTemplateRoutes({ db, agents }));
@@ -736,7 +737,7 @@ export function createApp(deps: AppDeps): Hono<Env> & { closeMcpClients(): Promi
       if (target === null) return c.json(NOT_FOUND, 404);
       if (!target.group.botIds.includes(botId.data)) return c.json({ error: "这个 Bot 不在那个群里" }, 400);
     }
-    const created = await createRoutine(db, c.get("user").id, botId.data, body.value);
+    const created = await createRoutine(db, c.get("user").id, botId.data, body.value, deps.scheduleNow);
     // 预检之后 Bot 被删完了，和一开始就不存在一样回 404。
     if (created.kind === "bot_gone") return c.json(NOT_FOUND, 404);
     if (created.kind === "table_group") return c.json({ error: TABLE_GROUP_ERROR }, 400);
@@ -757,7 +758,13 @@ export function createApp(deps: AppDeps): Hono<Env> & { closeMcpClients(): Promi
       if (executor === null) return c.json(NO_BOT, 404);
       if (TABLE_ROLES.includes(executor.role)) return c.json({ error: "牌友和老白不能执行例行任务" }, 400);
     }
-    const updated = await updateRoutine(db, c.get("user").id, RoutineId.parse(owned.row.id), body.value);
+    const updated = await updateRoutine(
+      db,
+      c.get("user").id,
+      RoutineId.parse(owned.row.id),
+      body.value,
+      deps.scheduleNow,
+    );
     switch (updated.kind) {
       case "gone":
         return c.json(NOT_FOUND, 404);
@@ -933,7 +940,7 @@ export function createApp(deps: AppDeps): Hono<Env> & { closeMcpClients(): Promi
     const body = await readJson(c.req.raw, DecideProjectOfferRequest);
     if (!body.ok) return c.json({ error: body.error }, 400);
 
-    const decided = await decideProjectOffer(db, ownerId, offer, body.value);
+    const decided = await decideProjectOffer(db, ownerId, offer, body.value, deps.scheduleNow);
     if (decided.kind === "gone") return c.json(NOT_FOUND, 404);
     // 已经有结论的卡回它现在的样子，不算错：点两次开始的人要的就是那个项目。
     if (decided.kind === "settled") {

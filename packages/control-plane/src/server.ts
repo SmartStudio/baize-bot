@@ -168,6 +168,7 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   const gatewayTimings = { firstByte: new DurationHistogram(), request: new DurationHistogram() };
 
   const app = createApp({
+    scheduleNow: options.scheduler?.now ?? (() => new Date()),
     db: options.db,
     hub,
     agents,
