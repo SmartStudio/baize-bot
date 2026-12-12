@@ -129,7 +129,34 @@ a.today-row:active,
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-8);
+  align-items: start;
   margin-top: var(--space-9);
+}
+
+.today-columns:has(#today-pending [data-kind="plan"].is-open) > :is(#today-pending, .today-column) {
+  grid-column: 1 / -1;
+}
+
+.today-columns:has(#today-pending [data-kind="plan"].is-open) > .today-column,
+.today-columns:has(#today-pending [data-kind="plan"].is-open) #today-done .today-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  column-gap: var(--space-8);
+}
+
+.today-columns:has(#today-pending [data-kind="plan"].is-open) #today-done {
+  grid-column: 1 / -1;
+}
+
+.today-columns:has(#today-pending [data-kind="plan"].is-open) #today-done .today-row:nth-child(-n + 2) {
+  border-top: 0;
+}
+
+#today-done .today-row > svg,
+.today-progress > svg,
+.today-scheduled > svg {
+  flex: none;
 }
 
 .today-column {
@@ -246,6 +273,82 @@ a.today-row {
 .today-kicker {
   color: var(--fg-4);
   font: var(--type-label);
+}
+
+.today-page .today-kicker {
+  color: var(--fg-2);
+  font: var(--type-caption);
+  font-weight: var(--weight-semibold);
+}
+
+.today-page :is(.today-row-main small:not(.today-inline-error), .today-empty) {
+  color: var(--fg-2);
+}
+
+.today-page .today-row-main strong {
+  font-weight: var(--weight-semibold);
+}
+
+.today-approval {
+  align-items: flex-start;
+}
+
+.today-approval:has(.today-approval-details[open]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.today-approval:has(.today-approval-details[open]) .today-row-actions {
+  flex-direction: row;
+  justify-self: end;
+}
+
+:is(.today-page, .menubar-page) .today-approval :is(strong, .tool-view-content, .tool-view-code, .tool-view-detail) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.today-approval .today-open-group {
+  align-self: flex-start;
+}
+
+.today-approval-details {
+  color: var(--fg-2);
+  font: var(--type-caption);
+}
+
+.today-approval-details summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.today-approval-details dl {
+  display: grid;
+  gap: var(--space-4);
+  margin: var(--space-4) 0;
+  padding: var(--space-5);
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+}
+
+.today-approval-details dl > div {
+  display: grid;
+  grid-template-columns: 5em minmax(0, 1fr);
+  gap: var(--space-4);
+  align-items: baseline;
+  overflow-wrap: anywhere;
+}
+
+.today-approval-details dt {
+  font-weight: var(--weight-semibold);
+}
+
+.today-approval-details dd {
+  margin: 0;
+  color: var(--fg-1);
+  font: var(--type-body);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .today-row-action {
@@ -375,8 +478,12 @@ a.today-row {
   padding: var(--space-7);
 }
 
-.window.is-narrow .today-columns {
+.window.is-narrow .today-columns,
+.window.is-narrow
+  .today-columns:has(#today-pending [data-kind="plan"].is-open)
+  :is(.today-column, #today-done .today-list) {
   grid-template-columns: minmax(0, 1fr);
+  row-gap: var(--space-5);
 }
 
 /* 菜单栏窗口不在 .window 里，它本来就窄，按钮也叠起来。 */
@@ -389,21 +496,11 @@ a.today-row {
   gap: var(--space-4);
   align-items: baseline;
   width: 100%;
-  margin: 0 0 var(--space-5);
-  padding: var(--space-4) var(--space-5);
-  border: 0;
-  border-radius: var(--radius-lg);
-  background: var(--bg-surface);
+  flex-wrap: wrap;
+  margin-top: var(--space-7);
+  padding: var(--space-4) 0;
+  border-top: 1px solid var(--border-1);
   color: var(--fg-2);
-  text-align: left;
-}
-
-button.today-assistant {
-  cursor: pointer;
-}
-
-button.today-assistant:hover {
-  color: var(--fg-1);
 }
 
 .today-assistant-text {
@@ -414,9 +511,11 @@ button.today-assistant:hover {
   white-space: nowrap;
 }
 
-.today-assistant small {
+.today-assistant time,
+.today-page .today-open-group {
   flex: none;
-  color: var(--fg-4);
+  color: var(--fg-2);
+  font: var(--type-caption);
 }
 
 /* 手机上靠拇指点，今天页和审批卡上的按钮不矮于 40px。 */

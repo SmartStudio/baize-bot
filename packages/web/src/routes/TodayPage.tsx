@@ -21,19 +21,21 @@ import type {
   TodayAssistantLine,
   TodayResponse,
 } from "@baize/shared";
-import { PLATFORM, draftText, timeText } from "../components/messages/content.js";
+import { PLATFORM, accountText, draftText, timeText } from "../components/messages/content.js";
 import { DraftCard, PlanCard, type ContentActions } from "../components/messages/DraftCards.js";
 import type { BotLookup } from "../components/messages/MessageView.js";
 import { GroupsStale, TeamOfferCard, useOfferProject } from "../components/messages/TeamOfferCard.js";
 import { ToolViewContent } from "../components/messages/ToolViewContent.js";
 import type { ContentBook } from "../state/types.js";
-import { rememberLoginCards, withLoginCards } from "../state/accounts.js";
+import { entryKey, rememberLoginCards, withLoginCards } from "../state/accounts.js";
 import { goalBarValue, goalProgressOf, goalText } from "../state/project.js";
 import type { Today } from "../state/today.js";
 import { LoginCard } from "../components/LoginCard.js";
-import { SCOPE_TEXT } from "../components/grantText.js";
+import { SCOPE_TEXT, targetText } from "../components/grantText.js";
 import { RoutineOfferCard } from "../components/messages/RoutineOfferCard.js";
 import { noticeSectionOf } from "../state/notify.js";
+
+const ASSISTANT_GREETING = "想让我帮你做成什么事？说一句就行";
 
 const greeting = (name: string): string => {
   const hour = new Date().getHours();
@@ -44,9 +46,14 @@ const greeting = (name: string): string => {
 // 首页主窗口的计划行和草稿行就地展开成群里那同一张卡。菜单栏太窄，不给这一份，行就只是一行字。
 export type Cards = { content: ContentBook; actions: ContentActions; lookup: BotLookup };
 
+type PendingApproval = Extract<TodayResponse["pending"][number], { kind: "approval" }>;
+type ApprovalReceipt = { item: PendingApproval; before: ReadonlySet<string> };
+
 export type PendingProps = {
   data: TodayResponse["pending"];
   compact?: boolean;
+  reviewPlans?: boolean;
+  receipt?: ApprovalReceipt | null;
   cards?: Cards;
   onDecide: (approvalId: ApprovalId, request: DecideApprovalRequest) => Promise<void>;
   onOpenGroup?: (groupId: GroupId) => void;
@@ -56,10 +63,37 @@ export type PendingProps = {
 const ApprovalRow = ({
   item,
   onDecide,
+  onOpenGroup,
+  accounts,
+  approved,
 }: {
-  item: Extract<TodayResponse["pending"][number], { kind: "approval" }>;
+  item: PendingApproval;
   onDecide: PendingProps["onDecide"];
+  onOpenGroup: PendingProps["onOpenGroup"];
+  accounts: ContentBook["accounts"] | undefined;
+  approved: boolean;
 }) => {
+  const { view, target, action, deadlineAt, groupId } = item.approval;
+  const mcp = view.kind === "mcp" ? view : null;
+  const subject = mcp?.params.find(({ key }) => key === "subject" || key === "主题")?.value;
+  const title =
+    typeof subject === "string" && subject.trim() !== ""
+      ? action === "message_person"
+        ? `发送 ${subject}`
+        : subject
+      : null;
+  const parameters = mcp?.params.flatMap(({ key, value }) =>
+    value !== null && typeof value === "object" && !Array.isArray(value)
+      ? Object.entries(value).map(([label, entry]) => ({ id: `${key}.${label}`, label, value: entry }))
+      : [{ id: key, label: key, value }],
+  );
+  const account = target?.kind === "account" ? accounts?.[target.accountId] : undefined;
+  const targetLabel =
+    target === null
+      ? null
+      : account === undefined
+        ? targetText(target)
+        : `${PLATFORM[account.platform]} · ${accountText(account)}`;
   const [deciding, setDeciding] = useState<DecideApprovalRequest["decision"] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const decide = async (request: DecideApprovalRequest) => {
@@ -76,38 +110,75 @@ const ApprovalRow = ({
   };
 
   return (
-    <article className="today-row today-confirm" data-testid="today-row" data-kind={item.kind}>
+    <article className="today-row today-confirm today-approval" data-testid="today-row" data-kind={item.kind}>
       <div className="today-row-main">
-        <span className="today-kicker">需要你点头</span>
-        <strong>
-          <ToolViewContent view={item.approval.view} approval />
-        </strong>
+        <span className="today-kicker" role={approved ? "status" : undefined}>
+          {approved ? "已批准 · 执行结果待核对" : "需要你点头"}
+        </span>
+        <strong>{title ?? <ToolViewContent view={view} approval />}</strong>
+        {deadlineAt === null || approved ? null : <small>截止 {timeText(deadlineAt)}</small>}
+        {mcp !== null || targetLabel !== null ? (
+          <details className="today-approval-details" key={approved ? "receipt" : "pending"}>
+            <summary>查看审批内容</summary>
+            <dl>
+              {targetLabel === null ? null : (
+                <div>
+                  <dt>授权目标</dt>
+                  <dd>{targetLabel}</dd>
+                </div>
+              )}
+              {mcp === null ? null : (
+                <div>
+                  <dt>操作</dt>
+                  <dd>{mcp.server ? `${mcp.server} · ${mcp.tool}` : mcp.tool}</dd>
+                </div>
+              )}
+              {parameters?.map(({ id, label, value }) => (
+                <div key={id}>
+                  <dt>{label}</dt>
+                  <dd>{typeof value === "string" ? value : JSON.stringify(value)}</dd>
+                </div>
+              ))}
+              <div>
+                <dt>授权范围</dt>
+                <dd>{SCOPE_TEXT.once}</dd>
+              </div>
+            </dl>
+          </details>
+        ) : null}
+        {onOpenGroup === undefined ? null : (
+          <button type="button" className="today-open-group" onClick={() => onOpenGroup(groupId)}>
+            {approved ? "查看执行进度" : "查看原任务"} <ArrowRight size={14} aria-hidden="true" />
+          </button>
+        )}
         {error === null ? null : (
           <small className="today-inline-error" role="alert">
             {error}
           </small>
         )}
       </div>
-      <span className="today-row-actions">
-        <button
-          type="button"
-          className="ghost-button today-row-action"
-          disabled={deciding !== null}
-          onClick={() => void decide({ decision: "rejected" })}
-        >
-          {deciding === "rejected" ? "拒绝中" : "拒绝"}
-        </button>
-        <button
-          type="button"
-          className="primary-button today-row-action"
-          data-testid="approval-scope-once"
-          disabled={deciding !== null}
-          onClick={() => void decide({ decision: "approved", scope: "once" })}
-        >
-          {deciding === "approved" ? "批准中" : "批准"}
-          <small>{SCOPE_TEXT.once}</small>
-        </button>
-      </span>
+      {approved ? null : (
+        <span className="today-row-actions">
+          <button
+            type="button"
+            className="ghost-button today-row-action"
+            disabled={deciding !== null}
+            onClick={() => void decide({ decision: "rejected" })}
+          >
+            {deciding === "rejected" ? "拒绝中" : "拒绝"}
+          </button>
+          <button
+            type="button"
+            className="primary-button today-row-action"
+            data-testid="approval-scope-once"
+            disabled={deciding !== null}
+            onClick={() => void decide({ decision: "approved", scope: "once" })}
+          >
+            {deciding === "approved" ? "批准中" : "批准"}
+            <small>{SCOPE_TEXT.once}</small>
+          </button>
+        </span>
+      )}
     </article>
   );
 };
@@ -211,11 +282,25 @@ const TeamOfferRow = ({
   );
 };
 
-export const TodayPending = ({ data, compact = false, cards, onDecide, onOpenGroup, onOpenAccounts }: PendingProps) => {
+export const TodayPending = ({
+  data,
+  compact = false,
+  reviewPlans = false,
+  receipt = null,
+  cards,
+  onDecide,
+  onOpenGroup,
+  onOpenAccounts,
+}: PendingProps) => {
   // 上过屏的登录卡记下来，连同它前面排着哪些条目。登上后服务端那行没了，下一次渲染靠它把回执留在原位。
   // 提交后再记，渲染本身不改它。
   const [watched] = useState(() => new Map<AccountId, ReadonlySet<string>>());
-  const entries = cards === undefined ? data : withLoginCards(data, cards.content, watched);
+  let pending = data;
+  if (receipt !== null && !data.some((item) => entryKey(item) === entryKey(receipt.item))) {
+    const position = data.findLastIndex((item) => receipt.before.has(entryKey(item))) + 1;
+    pending = data.toSpliced(position, 0, receipt.item);
+  }
+  const entries = cards === undefined ? pending : withLoginCards(pending, cards.content, watched);
   useEffect(() => rememberLoginCards(entries, watched));
   // 确认了建队卡、卡从这里走了，名单却没补上：提示放在卡原来的位置。菜单栏不展开卡，不提示。
   const stale = cards === undefined ? null : <GroupsStale />;
@@ -245,7 +330,16 @@ export const TodayPending = ({ data, compact = false, cards, onDecide, onOpenGro
               />
             );
           case "approval":
-            return <ApprovalRow item={item} onDecide={onDecide} key={item.approval.id} />;
+            return (
+              <ApprovalRow
+                item={item}
+                onDecide={onDecide}
+                onOpenGroup={onOpenGroup}
+                accounts={cards?.content.accounts}
+                approved={item.approval.id === receipt?.item.approval.id}
+                key={item.approval.id}
+              />
+            );
           case "plan": {
             const summary = (
               <span className="today-row-main">
@@ -266,6 +360,7 @@ export const TodayPending = ({ data, compact = false, cards, onDecide, onOpenGro
                 {cards === undefined ? null : (
                   <PlanCard
                     planId={item.plan.id}
+                    review={reviewPlans}
                     botName={item.plan.botId === null ? null : cards.lookup(item.plan.botId).name}
                     content={cards.content}
                     actions={cards.actions}
@@ -399,27 +494,20 @@ const TodaySection = ({
   </section>
 );
 
-// 主助理最近说的那一句，点了进单聊接着聊。
-const AssistantLatest = ({ line, onOpen }: { line: TodayAssistantLine; onOpen: (() => void) | null }) => {
-  const content = (
-    <>
-      <span className="today-kicker">主助理</span>
-      <span className="today-assistant-text" data-testid="today-assistant-text">
-        {line.text}
-      </span>
-      <small>{timeText(line.at)}</small>
-    </>
-  );
-  return onOpen === null ? (
-    <p className="today-assistant" data-testid="today-assistant-latest">
-      {content}
-    </p>
-  ) : (
-    <button type="button" className="today-assistant" data-testid="today-assistant-latest" onClick={onOpen}>
-      {content}
-    </button>
-  );
-};
+const AssistantLatest = ({ line, onOpen }: { line: TodayAssistantLine; onOpen: (() => void) | null }) => (
+  <div className="today-assistant" data-testid="today-assistant-latest">
+    <span className="today-kicker">主助理</span>
+    <span className="today-assistant-text" data-testid="today-assistant-text">
+      {line.text}
+    </span>
+    <time dateTime={line.at}>{timeText(line.at)}</time>
+    {onOpen === null ? null : (
+      <button type="button" className="today-open-group" aria-label="查看主助理的上一条消息" onClick={onOpen}>
+        查看对话 <ArrowRight size={14} aria-hidden="true" />
+      </button>
+    )}
+  </div>
+);
 
 type Props = {
   today: Today;
@@ -444,6 +532,7 @@ export const TodayPage = ({
 }: Props) => {
   const { status, data, error, refresh } = today;
   const [draft, setDraft] = useState("");
+  const [receipt, setReceipt] = useState<ApprovalReceipt | null>(null);
   const draftVersion = useRef(0);
   const updateDraft = (text: string) => {
     draftVersion.current += 1;
@@ -509,12 +598,6 @@ export const TodayPage = ({
             {pendingCount > 0 ? `${pendingCount} 件事等你，其余在按计划跑。` : "没有要你处理的事，其余在按计划跑。"}
           </p>
         </header>
-        {data.assistantLatest === null ? null : (
-          <AssistantLatest
-            line={data.assistantLatest}
-            onOpen={assistantGroupId === null ? null : () => onOpenGroup(assistantGroupId)}
-          />
-        )}
         {error === null ? null : (
           <p className="today-refresh-error" role="status">
             {error}
@@ -576,95 +659,34 @@ export const TodayPage = ({
             和 AI 打一局
           </button>
         </div>
+        {data.assistantLatest === null || data.assistantLatest.text === ASSISTANT_GREETING ? null : (
+          <AssistantLatest
+            line={data.assistantLatest}
+            onOpen={assistantGroupId === null ? null : () => onOpenGroup(assistantGroupId)}
+          />
+        )}
         <div className="today-columns">
-          <div className="today-column">
-            <TodaySection title="等你确认" id="pending" count={pendingCount}>
-              <TodayPending
-                data={data.pending}
-                cards={cards}
-                onOpenGroup={onOpenGroup}
-                onOpenAccounts={onOpenAccounts}
-                onDecide={async (id, decision) => {
-                  await onDecide(id, decision);
-                  await refresh();
-                }}
-              />
-            </TodaySection>
-            <TodaySection title="刚做完" id="done" count={data.done.length}>
-              {data.done.length === 0 ? (
-                <p className="today-empty" data-testid="today-empty">
-                  还没有新成果
-                </p>
-              ) : (
-                <div className="today-list">
-                  {data.done.map((item) => {
-                    const content = (
-                      <>
-                        <Check size={18} aria-hidden="true" />
-                        <span className="today-row-main">
-                          <span className="today-kicker">
-                            {item.kind === "publication"
-                              ? `${PLATFORM[item.platform]} · 已发布`
-                              : item.kind === "plan_approved"
-                                ? "计划已批准"
-                                : "例行已完成"}
-                          </span>
-                          <strong>{item.title}</strong>
-                          <small>
-                            {item.kind === "plan_approved"
-                              ? `${item.draftCount} 条草稿 · ${timeText(item.at)}`
-                              : item.kind === "routine"
-                                ? `${item.note} · ${timeText(item.at)}`
-                                : timeText(item.at)}
-                          </small>
-                        </span>
-                        {item.kind === "publication" ? (
-                          <ExternalLink size={16} aria-hidden="true" />
-                        ) : item.groupId === null ? null : (
-                          <ArrowRight size={16} aria-hidden="true" />
-                        )}
-                      </>
-                    );
-                    if (item.kind === "publication") {
-                      return (
-                        <a
-                          className="today-row today-result"
-                          data-testid="today-row"
-                          href={item.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          key={`${item.kind}-${item.at}-${item.title}`}
-                        >
-                          {content}
-                        </a>
-                      );
-                    }
-                    return item.groupId === null ? (
-                      <article
-                        className="today-row today-result"
-                        data-testid="today-row"
-                        key={`${item.kind}-${item.at}-${item.title}`}
-                      >
-                        {content}
-                      </article>
-                    ) : (
-                      <button
-                        type="button"
-                        className="today-row today-result"
-                        data-testid="today-row"
-                        key={`${item.kind}-${item.at}-${item.title}`}
-                        onClick={() => {
-                          if (item.groupId !== null) onOpenGroup(item.groupId);
-                        }}
-                      >
-                        {content}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </TodaySection>
-          </div>
+          <TodaySection title="等你确认" id="pending" count={pendingCount}>
+            <TodayPending
+              data={data.pending}
+              cards={cards}
+              reviewPlans
+              receipt={receipt}
+              onOpenGroup={onOpenGroup}
+              onOpenAccounts={onOpenAccounts}
+              onDecide={async (id, decision) => {
+                await onDecide(id, decision);
+                if (decision.decision === "approved") {
+                  const index = data.pending.findIndex((item) => item.kind === "approval" && item.approval.id === id);
+                  const item = data.pending[index];
+                  if (item?.kind === "approval") {
+                    setReceipt({ item, before: new Set(data.pending.slice(0, index).map(entryKey)) });
+                  }
+                }
+                await refresh();
+              }}
+            />
+          </TodaySection>
           <div className="today-column">
             <TodaySection title="在进行" id="running" count={data.running.length}>
               {data.running.length === 0 ? (
@@ -741,6 +763,80 @@ export const TodayPage = ({
                         data-testid="today-row"
                         key={key}
                         onClick={() => onOpenGroup(groupId)}
+                      >
+                        {content}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </TodaySection>
+            <TodaySection title="刚做完" id="done" count={data.done.length}>
+              {data.done.length === 0 ? (
+                <p className="today-empty" data-testid="today-empty">
+                  还没有新成果
+                </p>
+              ) : (
+                <div className="today-list">
+                  {data.done.map((item) => {
+                    const content = (
+                      <>
+                        <Check size={18} aria-hidden="true" />
+                        <span className="today-row-main">
+                          <span className="today-kicker">
+                            {item.kind === "publication"
+                              ? `${PLATFORM[item.platform]} · 已发布`
+                              : item.kind === "plan_approved"
+                                ? "计划已批准"
+                                : "例行已完成"}
+                          </span>
+                          <strong>{item.title}</strong>
+                          <small>
+                            {item.kind === "plan_approved"
+                              ? `${item.draftCount} 条草稿 · ${timeText(item.at)}`
+                              : item.kind === "routine"
+                                ? `${item.note} · ${timeText(item.at)}`
+                                : timeText(item.at)}
+                          </small>
+                        </span>
+                        {item.kind === "publication" ? (
+                          <ExternalLink size={16} aria-hidden="true" />
+                        ) : item.groupId === null ? null : (
+                          <ArrowRight size={16} aria-hidden="true" />
+                        )}
+                      </>
+                    );
+                    if (item.kind === "publication") {
+                      return (
+                        <a
+                          className="today-row today-result"
+                          data-testid="today-row"
+                          href={item.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          key={`${item.kind}-${item.at}-${item.title}`}
+                        >
+                          {content}
+                        </a>
+                      );
+                    }
+                    return item.groupId === null ? (
+                      <article
+                        className="today-row today-result"
+                        data-testid="today-row"
+                        key={`${item.kind}-${item.at}-${item.title}`}
+                      >
+                        {content}
+                      </article>
+                    ) : (
+                      <button
+                        type="button"
+                        className="today-row today-result"
+                        data-testid="today-row"
+                        key={`${item.kind}-${item.at}-${item.title}`}
+                        onClick={() => {
+                          if (item.groupId !== null) onOpenGroup(item.groupId);
+                        }}
                       >
                         {content}
                       </button>
