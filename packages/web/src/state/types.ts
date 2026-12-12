@@ -7,6 +7,7 @@ import {
   type Bot,
   type BotId,
   type BrandBook,
+  type CalendarDraftsResponse,
   type Computer,
   type ComputerChoices,
   type ComputerId,
@@ -48,6 +49,7 @@ import type { Seq, Shelf, Stamps } from "./stamped.js";
 
 // 一次登录就绪算一个会话，每次就绪换一个号。会话里发起的异步动作都带着发起时的号，号对不上就丢，见 reducer.ts。
 export type SessionId = number & { readonly __session: unique symbol };
+export type CalendarRangeResult = CalendarDraftsResponse & { readonly seq: Seq };
 
 // 群历史、例行、会做的活三种按桶拉的列表各自的拉取状态。没有记录就是 idle。
 export type LoadStatus = "idle" | "loading" | "failed";

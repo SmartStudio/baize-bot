@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Draft, DraftId } from "@baize/shared";
+import type { Seq } from "../../state/stamped.js";
 import { ContentCalendar } from "./ContentCalendar.js";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -119,5 +120,42 @@ describe("ContentCalendar", () => {
     );
     act(() => pendingTrigger?.click());
     expect(host.querySelector('[data-testid="reschedule-clear"]')).not.toBeNull();
+  });
+
+  it("权威范围查询省略窗口内陈旧草稿时将其剔除，同时保留晚于范围查询序号的新推送草稿", async () => {
+    const staleDraft = makeDraft({
+      id: "draft_stale_in_range",
+      status: "approved",
+      scheduledAt: "2026-11-02T02:00:00.000Z",
+    });
+    const freshDraft = makeDraft({
+      id: "draft_fresh_after_range",
+      status: "approved",
+      scheduledAt: "2026-11-03T02:00:00.000Z",
+    });
+
+    await act(async () => {
+      root.render(
+        <ContentCalendar
+          drafts={[]}
+          liveDrafts={{
+            [staleDraft.id]: staleDraft,
+            [freshDraft.id]: freshDraft,
+          }}
+          liveStamps={{
+            [staleDraft.id]: 5 as Seq,
+            [freshDraft.id]: 11 as Seq,
+          }}
+          onLoadRange={() => Promise.resolve({ drafts: [], truncated: false, seq: 10 as Seq })}
+          rescheduling={{}}
+          onReschedule={vi.fn(() => Promise.resolve())}
+          timeZone="Asia/Shanghai"
+          now={new Date("2026-11-02T12:00:00.000Z")}
+        />,
+      );
+    });
+
+    expect(host.querySelector('[data-draft-id="draft_stale_in_range"]')).toBeNull();
+    expect(host.querySelector('[data-draft-id="draft_fresh_after_range"]')).not.toBeNull();
   });
 });

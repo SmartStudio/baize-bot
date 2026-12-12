@@ -15,7 +15,6 @@ import type {
   AccountId,
   ApprovalId,
   CalendarDraftsQuery,
-  CalendarDraftsResponse,
   DecideApprovalRequest,
   Draft,
   DraftId,
@@ -32,7 +31,7 @@ import { DraftCard, PlanCard, type ContentActions } from "../components/messages
 import type { BotLookup } from "../components/messages/MessageView.js";
 import { GroupsStale, TeamOfferCard, useOfferProject } from "../components/messages/TeamOfferCard.js";
 import { ToolViewContent } from "../components/messages/ToolViewContent.js";
-import type { ContentBook } from "../state/types.js";
+import type { CalendarRangeResult, ContentBook } from "../state/types.js";
 import { entryKey, rememberLoginCards, withLoginCards } from "../state/accounts.js";
 import { goalBarValue, goalProgressOf, goalText } from "../state/project.js";
 import type { Today } from "../state/today.js";
@@ -548,10 +547,7 @@ type Props = {
   onSend: (groupId: GroupId, text: string) => Promise<void>;
   onDecide: PendingProps["onDecide"];
   onRescheduleDraft: (draftId: DraftId, request: RescheduleDraftRequest) => Promise<void>;
-  onLoadCalendarDrafts: (
-    query: CalendarDraftsQuery,
-    signal: AbortSignal,
-  ) => Promise<CalendarDraftsResponse | undefined>;
+  onLoadCalendarDrafts: (query: CalendarDraftsQuery, signal: AbortSignal) => Promise<CalendarRangeResult | undefined>;
   calendarRefreshKey: number;
   onOpenGroup: (groupId: GroupId) => void;
   onOpenAccounts: () => void;
@@ -803,6 +799,7 @@ export const TodayPage = ({
                 <ContentCalendar
                   drafts={collectTodayDrafts(data, cards.content.drafts)}
                   liveDrafts={cards.content.drafts}
+                  liveStamps={cards.content.stamps}
                   rescheduling={cards.content.rescheduling}
                   onReschedule={onRescheduleDraft}
                   onLoadRange={onLoadCalendarDrafts}

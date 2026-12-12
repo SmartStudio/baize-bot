@@ -452,6 +452,213 @@ test("超过首页 20 条上限与项目 1 条上限的排期草稿在冷启动�
   await expect(projectNext.locator(`[data-draft-id="draft_cal_beyond_20"]`)).toHaveCount(0);
 });
 
+test("项目页仅有已发布排期草稿时冷启动仍提供日历入口并展示该草稿", async ({ page, request }) => {
+  const wed = localWeekSlot(2, 16, 0);
+  const seed = await request.post("/api/test/calendar/seed", {
+    data: {
+      clearExisting: true,
+      groupId: "grp_order",
+      drafts: [
+        {
+          id: "draft_proj_published_only",
+          platform: "x",
+          title: "X3 已发排期回顾",
+          text: "这条已发草稿保留着 scheduledAt，冷启动也应能看日历",
+          status: "published",
+          scheduledAt: wed.iso,
+        },
+      ],
+    },
+  });
+  expect(seed.status()).toBe(201);
+
+  await login(page);
+
+  const projectResPromise = page.waitForResponse(
+    (res) => res.url().endsWith("/api/projects/grp_order") && res.status() === 200,
+  );
+  await teamItem(page).click();
+  const projectJson = (await (await projectResPromise).json()) as {
+    plan: unknown;
+    next: unknown;
+  };
+  expect(projectJson.plan).toBeNull();
+  expect(projectJson.next).toBeNull();
+
+  const projectNext = page.getByTestId("project-next");
+  await expect(projectNext).toBeVisible();
+  const calToggle = projectNext.getByTestId("schedule-view-calendar");
+  await expect(calToggle).toBeVisible();
+
+  const rangeResPromise = page.waitForResponse(
+    (res) => res.url().includes("/api/drafts/calendar") && res.url().includes("groupId=grp_order"),
+  );
+  await calToggle.click();
+  expect((await rangeResPromise).status()).toBe(200);
+
+  const card = dayCell(page, wed.dayKey).locator(`[data-draft-id="draft_proj_published_only"]`);
+  await expect(card).toBeVisible();
+  await expect(card).toContainText("已发");
+  await expect(card).toContainText("16:00");
+  await expect(card.getByTestId("calendar-reschedule-trigger")).toHaveCount(0);
+});
+
+test("项目页取消最后一条待确认草稿定时后日历不消失，草稿保留在未定时间区可重新排期", async ({ page, request }) => {
+  const wed = localWeekSlot(2, 14, 0);
+  const thu = localWeekSlot(3, 18, 0);
+  const seed = await request.post("/api/test/calendar/seed", {
+    data: {
+      clearExisting: true,
+      groupId: "grp_order",
+      drafts: [
+        {
+          id: "draft_proj_last_pending",
+          platform: "xiaohongshu",
+          title: "X3 唯一待确认排期",
+          text: "取消定时后不应把整块日历隐藏，要能在未定时间里重新排期",
+          status: "pending",
+          scheduledAt: wed.iso,
+        },
+      ],
+    },
+  });
+  expect(seed.status()).toBe(201);
+
+  await login(page);
+  await teamItem(page).click();
+  const projectNext = page.getByTestId("project-next");
+  await expect(projectNext).toBeVisible();
+  await projectNext.getByTestId("schedule-view-calendar").click();
+
+  await expect(dayCell(page, wed.dayKey).locator(`[data-draft-id="draft_proj_last_pending"]`)).toBeVisible();
+  await draftCard(page, "draft_proj_last_pending").getByTestId("calendar-reschedule-trigger").click();
+
+  const clearResPromise = page.waitForResponse(
+    (res) => res.url().endsWith("/api/drafts/draft_proj_last_pending/schedule") && res.request().method() === "PATCH",
+  );
+  await page.getByTestId("reschedule-clear").click();
+  expect((await clearResPromise).status()).toBe(200);
+
+  await expect(projectNext).toBeVisible();
+  await expect(page.getByTestId("content-calendar")).toBeVisible();
+  await expect(dayCell(page, wed.dayKey)).toHaveAttribute("data-empty", "true");
+  await expect(dayCell(page, wed.dayKey).getByTestId("calendar-empty-slot")).toHaveText("空档");
+  const unscheduled = page.getByTestId("calendar-unscheduled");
+  await expect(unscheduled).toContainText("X3 唯一待确认排期");
+
+  await unscheduled
+    .locator(`[data-draft-id="draft_proj_last_pending"] [data-testid="calendar-reschedule-trigger"]`)
+    .click();
+  await page.getByTestId("reschedule-date").fill(thu.dayKey);
+  await page.getByTestId("reschedule-time").fill("18:00");
+  await page.getByTestId("reschedule-submit").click();
+
+  await expect(dayCell(page, thu.dayKey).locator(`[data-draft-id="draft_proj_last_pending"]`)).toBeVisible();
+  await expect(dayCell(page, thu.dayKey)).toContainText("18:00");
+
+  await page.reload();
+  await page.getByTestId("project-next").getByTestId("schedule-view-calendar").click();
+  await expect(dayCell(page, thu.dayKey).locator(`[data-draft-id="draft_proj_last_pending"]`)).toBeVisible();
+  await expect(dayCell(page, thu.dayKey)).toContainText("18:00");
+});
+
+test("漏收跨周并发改期推送后触发 409 与范围刷新，旧周不再残留 10:00 卡片", async ({ page, request }) => {
+  const monSlots = Array.from({ length: 20 }, (_, index) => localWeekSlot(0, index, 0));
+  const thu10 = localWeekSlot(3, 10, 0);
+  const fri = localWeekSlot(4, 15, 0);
+  const nextThu11 = localWeekSlot(10, 11, 0);
+
+  const seedBatch1 = await request.post("/api/test/calendar/seed", {
+    data: {
+      clearExisting: true,
+      groupId: "grp_assistant",
+      drafts: monSlots.map((slot, index) => ({
+        id: `draft_race_mon_${index + 1}`,
+        platform: "x",
+        title: `周一占位 ${index + 1}`,
+        text: `周一占位正文 ${index + 1}`,
+        status: "approved",
+        scheduledAt: slot.iso,
+      })),
+    },
+  });
+  expect(seedBatch1.status()).toBe(201);
+
+  const seedBatch2 = await request.post("/api/test/calendar/seed", {
+    data: {
+      groupId: "grp_assistant",
+      drafts: [
+        {
+          id: "draft_cal_409_move_next_week",
+          platform: "github",
+          title: "周四跨周并发草稿",
+          text: "在另一端移到下周且漏收 WS 推送后，409 刷新不应继续残留在周四 10:00",
+          status: "approved",
+          scheduledAt: thu10.iso,
+        },
+      ],
+    },
+  });
+  expect(seedBatch2.status()).toBe(201);
+
+  let dropTargetPush = false;
+  await page.routeWebSocket("**/api/ws", (ws) => {
+    const upstream = ws.connectToServer();
+    ws.onMessage((message) => upstream.send(message));
+    upstream.onMessage((message) => {
+      if (dropTargetPush && typeof message === "string") {
+        try {
+          const parsed = JSON.parse(message) as { type?: string; draft?: { id?: string } };
+          if (parsed.type === "draft_updated" && parsed.draft?.id === "draft_cal_409_move_next_week") {
+            return;
+          }
+        } catch {
+          // pass through non-JSON frames
+        }
+      }
+      ws.send(message);
+    });
+  });
+
+  await login(page);
+  await page.getByTestId("schedule-view-calendar").click();
+  await expect(dayCell(page, thu10.dayKey).locator(`[data-draft-id="draft_cal_409_move_next_week"]`)).toBeVisible();
+  await expect(dayCell(page, thu10.dayKey)).toContainText("10:00");
+
+  await draftCard(page, "draft_cal_409_move_next_week").getByTestId("calendar-reschedule-trigger").click();
+  await expect(page.getByTestId("reschedule-time")).toHaveValue("10:00");
+
+  dropTargetPush = true;
+  const concurrentMove = await page.request.patch("/api/drafts/draft_cal_409_move_next_week/schedule", {
+    data: { scheduledAt: nextThu11.iso },
+  });
+  expect(concurrentMove.status()).toBe(200);
+
+  await page.getByTestId("reschedule-date").fill(fri.dayKey);
+  const patch409Promise = page.waitForResponse(
+    (res) =>
+      res.url().endsWith("/api/drafts/draft_cal_409_move_next_week/schedule") && res.request().method() === "PATCH",
+  );
+  const refreshRangePromise = page.waitForResponse(
+    (res) => res.url().includes("/api/drafts/calendar") && res.status() === 200,
+  );
+  await page.getByTestId("reschedule-submit").click();
+
+  expect((await patch409Promise).status()).toBe(409);
+  expect((await refreshRangePromise).status()).toBe(200);
+
+  await expect(page.getByTestId("calendar-error")).toContainText("草稿排期已被更新，请确认最新排期后再改期");
+  await expect(draftCard(page, "draft_cal_409_move_next_week")).toHaveCount(0);
+  await expect(dayCell(page, thu10.dayKey)).toHaveAttribute("data-empty", "true");
+  await expect(dayCell(page, thu10.dayKey).getByTestId("calendar-empty-slot")).toHaveText("空档");
+  await expect(page.getByTestId("calendar-reschedule-panel")).toBeHidden();
+
+  await page.getByTestId("calendar-next").click();
+  await expect(dayCell(page, nextThu11.dayKey).locator(`[data-draft-id="draft_cal_409_move_next_week"]`)).toBeVisible();
+  await expect(dayCell(page, nextThu11.dayKey)).toContainText("11:00");
+  await expect(page.getByTestId("calendar-reschedule-panel")).toHaveCount(0);
+});
+
 test("窄屏下周视图与月视图均不产生页面横向溢出", async ({ page, request }) => {
   await seedCrossPlatformWeek(request);
   await page.setViewportSize({ width: 780, height: 720 });

@@ -13,11 +13,9 @@ import {
 } from "lucide-react";
 import {
   UNREAD_METRIC,
-  isSchedulableDraftStatus,
   type Bot,
   type BotId,
   type CalendarDraftsQuery,
-  type CalendarDraftsResponse,
   type Draft,
   type DraftId,
   type GroupId,
@@ -34,7 +32,7 @@ import { Markdown } from "../components/messages/markdown.js";
 import { RoutineStateChip } from "../components/routines/RoutineStateChip.js";
 import { previewOf } from "../components/messages/preview.js";
 import type { BotLookup } from "../components/messages/MessageView.js";
-import type { Conversation } from "../state/types.js";
+import type { CalendarRangeResult, Conversation } from "../state/types.js";
 import { byCreatedAt } from "../state/order.js";
 import { getDraftVersion, setDraft, useComposerDraft } from "../state/composer-drafts.js";
 import { ComposerTextarea } from "../components/ComposerTextarea.js";
@@ -146,7 +144,7 @@ const Block = ({
   </section>
 );
 
-function collectProjectDrafts(data: ProjectResponse, groupId: GroupId, liveDrafts: Record<DraftId, Draft>): Draft[] {
+function collectProjectDrafts(data: ProjectResponse, liveDrafts: Record<DraftId, Draft>): Draft[] {
   const seen = new Set<DraftId>();
   const collected: Draft[] = [];
   const push = (draft: Draft) => {
@@ -163,11 +161,6 @@ function collectProjectDrafts(data: ProjectResponse, groupId: GroupId, liveDraft
     }
   }
   if (data.next?.kind === "draft") push(data.next.draft);
-  for (const draft of Object.values(liveDrafts)) {
-    if (draft.groupId === groupId && isSchedulableDraftStatus(draft.status) && draft.scheduledAt !== null) {
-      push(draft);
-    }
-  }
   return collected;
 }
 
@@ -181,10 +174,7 @@ type Props = {
   onSend: (groupId: GroupId, text: string) => Promise<void>;
   onDecide: PendingProps["onDecide"];
   onRescheduleDraft: (draftId: DraftId, request: RescheduleDraftRequest) => Promise<void>;
-  onLoadCalendarDrafts: (
-    query: CalendarDraftsQuery,
-    signal: AbortSignal,
-  ) => Promise<CalendarDraftsResponse | undefined>;
+  onLoadCalendarDrafts: (query: CalendarDraftsQuery, signal: AbortSignal) => Promise<CalendarRangeResult | undefined>;
   calendarRefreshKey: number;
   onOpenGroup: (groupId: GroupId) => void;
   onArchive: (groupId: GroupId) => Promise<unknown>;
@@ -466,7 +456,7 @@ export const ProjectPage = ({
           {starting ? <p className="project-empty-activity">还没有待处理事项或成果</p> : null}
         </Block>
         {(() => {
-          const projectDrafts = collectProjectDrafts(data, groupId, cards.content.drafts);
+          const projectDrafts = collectProjectDrafts(data, cards.content.drafts);
           const viewToggle = (
             <div className="schedule-view-toggle" role="group" aria-label="排期视图">
               <button
@@ -508,6 +498,7 @@ export const ProjectPage = ({
                   <ContentCalendar
                     drafts={projectDrafts}
                     liveDrafts={cards.content.drafts}
+                    liveStamps={cards.content.stamps}
                     rescheduling={cards.content.rescheduling}
                     onReschedule={onRescheduleDraft}
                     onLoadRange={onLoadCalendarDrafts}
@@ -535,42 +526,40 @@ export const ProjectPage = ({
               </Block>
             );
           }
-          if (data.next !== null || projectDrafts.some((item) => item.scheduledAt !== null)) {
-            return (
-              <Block title="下一步" id="next" aside={viewToggle}>
-                {scheduleView === "calendar" ? (
-                  <ContentCalendar
-                    drafts={projectDrafts}
-                    liveDrafts={cards.content.drafts}
-                    rescheduling={cards.content.rescheduling}
-                    onReschedule={onRescheduleDraft}
-                    onLoadRange={onLoadCalendarDrafts}
-                    groupId={groupId}
-                    refreshKey={calendarRefreshKey}
-                    onOpenGroup={onOpenGroup}
-                  />
-                ) : data.next === null ? (
-                  <p className="today-empty" data-testid="today-empty">
-                    还没有排期
-                  </p>
-                ) : (
-                  <div className="today-list">
-                    <article className="today-row today-scheduled">
-                      <CalendarClock size={18} aria-hidden="true" />
-                      <span className="today-row-main">
-                        <span className="today-kicker">
-                          {data.next.kind === "draft" ? PLATFORM[data.next.draft.platform] : "例行"}
-                        </span>
-                        <strong>{data.next.kind === "draft" ? draftText(data.next.draft) : data.next.title}</strong>
-                        <small>{timeText(data.next.at)}</small>
+          return (
+            <Block title="下一步" id="next" aside={viewToggle}>
+              {scheduleView === "calendar" ? (
+                <ContentCalendar
+                  drafts={projectDrafts}
+                  liveDrafts={cards.content.drafts}
+                  liveStamps={cards.content.stamps}
+                  rescheduling={cards.content.rescheduling}
+                  onReschedule={onRescheduleDraft}
+                  onLoadRange={onLoadCalendarDrafts}
+                  groupId={groupId}
+                  refreshKey={calendarRefreshKey}
+                  onOpenGroup={onOpenGroup}
+                />
+              ) : data.next === null ? (
+                <p className="today-empty" data-testid="today-empty">
+                  还没有排期
+                </p>
+              ) : (
+                <div className="today-list">
+                  <article className="today-row today-scheduled">
+                    <CalendarClock size={18} aria-hidden="true" />
+                    <span className="today-row-main">
+                      <span className="today-kicker">
+                        {data.next.kind === "draft" ? PLATFORM[data.next.draft.platform] : "例行"}
                       </span>
-                    </article>
-                  </div>
-                )}
-              </Block>
-            );
-          }
-          return null;
+                      <strong>{data.next.kind === "draft" ? draftText(data.next.draft) : data.next.title}</strong>
+                      <small>{timeText(data.next.at)}</small>
+                    </span>
+                  </article>
+                </div>
+              )}
+            </Block>
+          );
         })()}
         <Block title="成果" id="achievements">
           {data.achievements.length === 0 ? (

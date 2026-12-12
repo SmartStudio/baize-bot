@@ -4,7 +4,6 @@ import {
   isSchedulableDraftStatus,
   resolveTimeZone,
   type CalendarDraftsQuery,
-  type CalendarDraftsResponse,
   type Draft,
   type DraftId,
   type DraftStatus,
@@ -14,6 +13,8 @@ import {
   type TimeZone,
 } from "@baize/shared";
 import { RequestFailed } from "../../api/client.js";
+import type { Stamps } from "../../state/stamped.js";
+import type { CalendarRangeResult } from "../../state/types.js";
 import { PLATFORM, draftText } from "../messages/content.js";
 import { browserTimeZone } from "../routines/timezone.js";
 import {
@@ -84,9 +85,10 @@ function nearestScheduledDay(drafts: readonly Draft[], todayKey: string, timeZon
 type Props = {
   drafts: readonly Draft[];
   liveDrafts?: Readonly<Record<DraftId, Draft>>;
+  liveStamps?: Stamps;
   rescheduling: Partial<Record<DraftId, true>>;
   onReschedule: (draftId: DraftId, request: RescheduleDraftRequest) => Promise<void>;
-  onLoadRange?: (query: CalendarDraftsQuery, signal: AbortSignal) => Promise<CalendarDraftsResponse | undefined>;
+  onLoadRange?: (query: CalendarDraftsQuery, signal: AbortSignal) => Promise<CalendarRangeResult | undefined>;
   groupId?: GroupId;
   refreshKey?: number;
   onOpenGroup?: (groupId: GroupId) => void;
@@ -94,27 +96,69 @@ type Props = {
   now?: Date;
 };
 
+type RangeState = {
+  readonly key: string;
+  readonly fromMs: number;
+  readonly toMs: number;
+  readonly drafts: readonly Draft[];
+  readonly truncated: boolean;
+  readonly seq: CalendarRangeResult["seq"];
+};
+
+function isExcludedByAuthoritativeRange(
+  draft: Draft,
+  range: RangeState | null,
+  liveStamps: Stamps | undefined,
+  returnedIds: ReadonlySet<DraftId>,
+  groupId: GroupId | undefined,
+): boolean {
+  if (range === null) return false;
+  if (returnedIds.has(draft.id)) return true;
+  if (draft.scheduledAt === null) return false;
+  if (groupId !== undefined && draft.groupId !== groupId) return true;
+  const atMs = Date.parse(draft.scheduledAt);
+  if (atMs < range.fromMs || atMs > range.toMs) return false;
+  if (range.truncated) {
+    const lastRangeDraft = range.drafts.at(-1);
+    if (lastRangeDraft?.scheduledAt !== null && lastRangeDraft?.scheduledAt !== undefined) {
+      if (atMs >= Date.parse(lastRangeDraft.scheduledAt)) return false;
+    }
+  }
+  return (liveStamps?.[draft.id] ?? 0) <= range.seq;
+}
+
 function mergeCalendarDrafts(
-  rangeDrafts: readonly Draft[],
+  range: RangeState | null,
+  hasRangeLoader: boolean,
   fallbackDrafts: readonly Draft[],
   liveDrafts: Readonly<Record<DraftId, Draft>> | undefined,
+  liveStamps: Stamps | undefined,
   groupId: GroupId | undefined,
 ): Draft[] {
   const seen = new Set<DraftId>();
+  const returnedIds = new Set<DraftId>();
   const merged: Draft[] = [];
-  const push = (draft: Draft) => {
+  const push = (draft: Draft, fromRange: boolean) => {
     if (seen.has(draft.id)) return;
     seen.add(draft.id);
     const latest = liveDrafts?.[draft.id] ?? draft;
-    if (latest.status === "returned") return;
+    if (latest.status === "returned") {
+      returnedIds.add(latest.id);
+      return;
+    }
     if (groupId !== undefined && latest.groupId !== groupId) return;
+    if (!fromRange && isExcludedByAuthoritativeRange(latest, range, liveStamps, returnedIds, groupId)) return;
     merged.push(latest);
   };
-  for (const draft of rangeDrafts) push(draft);
-  for (const draft of fallbackDrafts) push(draft);
+  if (range !== null) {
+    for (const draft of range.drafts) push(draft, true);
+  }
+  for (const draft of fallbackDrafts) push(draft, false);
   if (liveDrafts !== undefined) {
     for (const draft of Object.values(liveDrafts)) {
-      if (draft.scheduledAt !== null) push(draft);
+      if (draft.scheduledAt === null) continue;
+      if (hasRangeLoader && (range === null || (liveStamps?.[draft.id] ?? 0) <= range.seq)) continue;
+      push(draft, false);
     }
   }
   return merged;
@@ -123,6 +167,7 @@ function mergeCalendarDrafts(
 export const ContentCalendar = ({
   drafts,
   liveDrafts,
+  liveStamps,
   rescheduling,
   onReschedule,
   onLoadRange,
@@ -144,11 +189,7 @@ export const ContentCalendar = ({
   const [touchedTime, setTouchedTime] = useState<string | null>(null);
   const [conflictPending, setConflictPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [rangeState, setRangeState] = useState<{
-    readonly key: string;
-    readonly drafts: readonly Draft[];
-    readonly truncated: boolean;
-  } | null>(null);
+  const [rangeState, setRangeState] = useState<RangeState | null>(null);
   const [settledFetchKey, setSettledFetchKey] = useState<string | null>(null);
   const [loadErrorState, setLoadErrorState] = useState<{ readonly key: string; readonly message: string } | null>(null);
   const [retryCount, setRetryCount] = useState(0);
@@ -169,7 +210,14 @@ export const ContentCalendar = ({
       .then((result) => {
         if (controller.signal.aborted || requestSeqRef.current !== seq) return;
         if (result !== undefined) {
-          setRangeState({ key: rangeKey, drafts: result.drafts, truncated: result.truncated });
+          setRangeState({
+            key: rangeKey,
+            fromMs: Date.parse(from),
+            toMs: Date.parse(to),
+            drafts: result.drafts,
+            truncated: result.truncated,
+            seq: result.seq,
+          });
         }
         setLoadErrorState(null);
         setSettledFetchKey(fetchKey);
@@ -188,7 +236,14 @@ export const ContentCalendar = ({
   const loadingRange = onLoadRange !== undefined && settledFetchKey !== fetchKey;
   const loadError = loadErrorState !== null && loadErrorState.key === fetchKey ? loadErrorState.message : null;
   const activeRangeState = rangeState !== null && rangeState.key === rangeKey ? rangeState : null;
-  const mergedDrafts = mergeCalendarDrafts(activeRangeState?.drafts ?? [], drafts, liveDrafts, groupId);
+  const mergedDrafts = mergeCalendarDrafts(
+    activeRangeState,
+    onLoadRange !== undefined,
+    drafts,
+    liveDrafts,
+    liveStamps,
+    groupId,
+  );
 
   const activeEditingDraft =
     editingDraftId === null
@@ -329,6 +384,13 @@ export const ContentCalendar = ({
     }
   };
 
+  const clearOrphanEditor = () => {
+    if (!editingOpen && editingDraftId !== null) {
+      setEditingDraftId(null);
+      setConflictPending(false);
+    }
+  };
+
   return (
     <div
       className="calendar-root"
@@ -343,7 +405,10 @@ export const ContentCalendar = ({
             className="ghost-button calendar-nav-button"
             data-testid="calendar-prev"
             aria-label={mode === "week" ? "上一周" : "上一月"}
-            onClick={() => setAnchorKey((current) => shiftAnchor(current, mode, -1))}
+            onClick={() => {
+              clearOrphanEditor();
+              setAnchorKey((current) => shiftAnchor(current, mode, -1));
+            }}
           >
             <ChevronLeft size={16} aria-hidden="true" />
           </button>
@@ -351,7 +416,10 @@ export const ContentCalendar = ({
             type="button"
             className="ghost-button calendar-today-button"
             data-testid="calendar-today"
-            onClick={() => setAnchorKey(todayKey)}
+            onClick={() => {
+              clearOrphanEditor();
+              setAnchorKey(todayKey);
+            }}
           >
             今天
           </button>
@@ -360,7 +428,10 @@ export const ContentCalendar = ({
             className="ghost-button calendar-nav-button"
             data-testid="calendar-next"
             aria-label={mode === "week" ? "下一周" : "下一月"}
-            onClick={() => setAnchorKey((current) => shiftAnchor(current, mode, 1))}
+            onClick={() => {
+              clearOrphanEditor();
+              setAnchorKey((current) => shiftAnchor(current, mode, 1));
+            }}
           >
             <ChevronRight size={16} aria-hidden="true" />
           </button>
@@ -378,7 +449,10 @@ export const ContentCalendar = ({
               className="calendar-seg-btn"
               data-testid="calendar-mode-week"
               aria-pressed={mode === "week"}
-              onClick={() => setMode("week")}
+              onClick={() => {
+                clearOrphanEditor();
+                setMode("week");
+              }}
             >
               周视图
             </button>
@@ -387,7 +461,10 @@ export const ContentCalendar = ({
               className="calendar-seg-btn"
               data-testid="calendar-mode-month"
               aria-pressed={mode === "month"}
-              onClick={() => setMode("month")}
+              onClick={() => {
+                clearOrphanEditor();
+                setMode("month");
+              }}
             >
               月视图
             </button>
@@ -406,7 +483,10 @@ export const ContentCalendar = ({
             type="button"
             className="link-button"
             data-testid="calendar-jump-nearest"
-            onClick={() => setAnchorKey(nearestDay)}
+            onClick={() => {
+              clearOrphanEditor();
+              setAnchorKey(nearestDay);
+            }}
           >
             跳到最近排期
           </button>

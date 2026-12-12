@@ -23,7 +23,6 @@ import {
   type BotId,
   type BotTemplate,
   type CalendarDraftsQuery,
-  type CalendarDraftsResponse,
   type ExportTemplateRequest,
   type ChecklistItem,
   type ProjectGoal,
@@ -72,7 +71,7 @@ import { createClock, type Seq } from "./stamped.js";
 const LOGIN_TIMEOUT_MS = 150_000;
 // 单拉漏档失败后隔一会儿再报失败计数，免得服务端一时不可用时几趟重试挤在同一瞬间用完。
 const MESSAGE_GAP_RETRY_MS = 1_000;
-import type { Action, AppState, LoadKey, LoginFlow } from "./types.js";
+import type { Action, AppState, CalendarRangeResult, LoadKey, LoginFlow } from "./types.js";
 
 export { memberIdsOf } from "./types.js";
 export type { AppState, Conversation, GroupTurn, LoginPhase } from "./types.js";
@@ -108,7 +107,7 @@ export type AppActions = {
   decideApproval: (approvalId: ApprovalId, request: DecideApprovalRequest) => Promise<void>;
   decideDraft: (draftId: DraftId, request: DecideDraftRequest) => Promise<void>;
   rescheduleDraft: (draftId: DraftId, request: RescheduleDraftRequest) => Promise<void>;
-  loadCalendarDrafts: (query: CalendarDraftsQuery, signal?: AbortSignal) => Promise<CalendarDraftsResponse | undefined>;
+  loadCalendarDrafts: (query: CalendarDraftsQuery, signal?: AbortSignal) => Promise<CalendarRangeResult | undefined>;
   approvePlan: (planId: ContentPlanId, request: ApprovePlanRequest) => Promise<void>;
   returnPlan: (planId: ContentPlanId) => Promise<void>;
   // 首页快照里带着草稿和计划，顺手补进同一张表，首页展开的卡和群里的卡读的是同一份。登录过期时是 undefined。
@@ -604,7 +603,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         try {
           const result = await api.calendarDrafts(query, requestSignal);
           put({ type: "content_loaded", drafts: result.drafts, plans: [], seq });
-          return result;
+          return { ...result, seq };
         } catch (cause) {
           if (requestSignal?.aborted) return undefined;
           throw cause;
