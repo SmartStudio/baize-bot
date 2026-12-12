@@ -476,6 +476,7 @@ export const SettingsWindow = ({
               key={id}
               type="button"
               className={`menu-row${id === page ? " is-selected" : ""}`}
+              aria-current={id === page ? "page" : undefined}
               data-testid={`settings-nav-${id}`}
               onClick={() => setPage(id)}
             >
@@ -486,7 +487,7 @@ export const SettingsWindow = ({
         </nav>
         <section className="settings-page">
           <header className="settings-page-head">
-            <h2>{current.title}</h2>
+            <h2 id="settings-page-title">{current.title}</h2>
             <button
               type="button"
               className="icon-button"
@@ -497,33 +498,41 @@ export const SettingsWindow = ({
               <X size={16} />
             </button>
           </header>
-          {page === "general" ? (
-            <GeneralPage user={user} settings={settings} onChange={onChange} onLogout={onLogout} />
-          ) : page === "accounts" ? (
-            <AccountsPage
-              accounts={accounts}
-              computers={computers}
-              grants={grants}
-              projectNames={projectNames}
-              grantsVersion={grantsVersion}
-              onLoad={onLoadAccounts}
-              onLoadGrants={onLoadGrants}
-              onRevokeGrant={onRevokeGrant}
-              onChangeTier={onChangeTier}
-            />
-          ) : page === "tools" ? (
-            <ToolsPage
-              tools={tools}
-              bots={bots}
-              onCreate={onCreateTool}
-              onUpdate={onUpdateTool}
-              onDelete={onDeleteTool}
-            />
-          ) : page === "usage" ? (
-            <UsagePage usage={usage} bots={bots} budget={settings.budget} onChange={onChange} />
-          ) : (
-            <PrivacyPage user={user} />
-          )}
+          <div
+            key={page}
+            className="settings-page-content"
+            role="region"
+            aria-labelledby="settings-page-title"
+            tabIndex={0}
+          >
+            {page === "general" ? (
+              <GeneralPage user={user} settings={settings} onChange={onChange} onLogout={onLogout} />
+            ) : page === "accounts" ? (
+              <AccountsPage
+                accounts={accounts}
+                computers={computers}
+                grants={grants}
+                projectNames={projectNames}
+                grantsVersion={grantsVersion}
+                onLoad={onLoadAccounts}
+                onLoadGrants={onLoadGrants}
+                onRevokeGrant={onRevokeGrant}
+                onChangeTier={onChangeTier}
+              />
+            ) : page === "tools" ? (
+              <ToolsPage
+                tools={tools}
+                bots={bots}
+                onCreate={onCreateTool}
+                onUpdate={onUpdateTool}
+                onDelete={onDeleteTool}
+              />
+            ) : page === "usage" ? (
+              <UsagePage usage={usage} bots={bots} budget={settings.budget} onChange={onChange} />
+            ) : (
+              <PrivacyPage user={user} />
+            )}
+          </div>
         </section>
       </div>
     </div>

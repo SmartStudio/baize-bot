@@ -187,35 +187,36 @@ const ToolCard = ({
           </div>
           <p className="tool-section-label">操作</p>
           <div className="tool-operation-list">
-            {tool.operations.map((operation) => (
-              <div className="tool-operation" key={operation.name}>
-                <span>
-                  <b>{operation.name}</b>
-                  <small>{operation.description}</small>
-                </span>
-                <span className="tool-operation-approval">
-                  需要点头
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={operation.needsApproval}
-                    aria-label={`${operation.name} 需要点头`}
-                    className={`switch${operation.needsApproval ? " is-on" : ""}`}
-                    data-testid="tool-operation-switch"
-                    data-operation-name={operation.name}
-                    disabled={busy}
-                    onClick={() =>
-                      void update({
-                        operations: tool.operations.map((item) => ({
-                          name: item.name,
-                          needsApproval: item.name === operation.name ? !item.needsApproval : item.needsApproval,
-                        })),
-                      })
-                    }
-                  />
-                </span>
-              </div>
-            ))}
+            {tool.operations.map((operation) => {
+              const purpose = operation.description.trim() || operation.name;
+              return (
+                <div className="tool-operation" role="group" aria-label={purpose} key={operation.name}>
+                  <b>{purpose}</b>
+                  <div className="tool-operation-approval">
+                    <span>{operation.needsApproval ? "执行前确认" : "直接执行"}</span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={operation.needsApproval}
+                      aria-label={`${purpose}：执行前确认`}
+                      className={`switch${operation.needsApproval ? " is-on" : ""}`}
+                      data-testid="tool-operation-switch"
+                      data-operation-name={operation.name}
+                      disabled={busy}
+                      onClick={() =>
+                        void update({
+                          operations: tool.operations.map((item) => ({
+                            name: item.name,
+                            needsApproval: item.name === operation.name ? !item.needsApproval : item.needsApproval,
+                          })),
+                        })
+                      }
+                    />
+                  </div>
+                  {purpose === operation.name ? null : <small>{operation.name}</small>}
+                </div>
+              );
+            })}
           </div>
           <button
             type="button"
