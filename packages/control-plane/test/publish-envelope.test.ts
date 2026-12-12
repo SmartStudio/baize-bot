@@ -3,14 +3,57 @@ import { DecideDraftResponse, type ControlToAgent } from "@baize/shared";
 import { afterEach, expect, it } from "vitest";
 import { DEFAULT_RUNTIME_CONFIG, startServer } from "../src/server.js";
 import { helloAgent } from "./helpers/agent.js";
-import { ApiClient, TEST_CREDENTIALS_KEY, type TestServer } from "./helpers/client.js";
+import { ApiClient, startTestServer, TEST_CREDENTIALS_KEY, type TestServer } from "./helpers/client.js";
 import { contentJob, createDraft, draftOnPage, nextOf, specOf, type ContentJob } from "./helpers/content.js";
 import { createTestDb } from "./helpers/db.js";
 import { waitFor } from "./helpers/fixtures.js";
+import { gatedDb } from "./helpers/gated-db.js";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).toReversed()) await cleanup();
+});
+
+it("认领草稿时断线，宽限内重连能收到且只收到一次发布指令", async () => {
+  const database = await createTestDb();
+  cleanups.push(() => database.close());
+  const gated = gatedDb(database.sql);
+  const server = await startTestServer(gated.db);
+  cleanups.push(() => server.close());
+  const job = await contentJob(server, gated.db, [{ platform: "x", via: "computer", handle: "断线测试" }]);
+  cleanups.push(async () => job.close());
+  const [account] = job.accounts;
+  if (account === undefined) throw new Error("账号没建出来");
+  const spec = specOf(account, { kind: "post", title: null, text: "断线稿", images: [], github: null });
+  await createDraft(job, spec);
+  expect((await job.client.post(`/api/drafts/${spec.draftId}`, { decision: "approve" })).status).toBe(200);
+  await nextOf(job.push, "draft_updated");
+  const claim = gated.arm(/update "drafts" set "status"/i);
+  const publishing = server.server.publisher.tick();
+  await claim.reached;
+  const lease = gated.arm(/update "computers" set "lease_until"/i);
+  try {
+    job.agent.close();
+    await lease.reached;
+    claim.release();
+    await publishing;
+  } finally {
+    claim.release();
+    lease.release();
+  }
+  expect((await nextOf(job.push, "draft_updated")).draft.status).toBe("publishing");
+  expect((await nextOf(job.push, "computer_updated")).computer.status).toBe("sleeping");
+  const { agent } = await helloAgent(server.server.port, job.computer.computerId, job.computer.token, [job.runId]);
+  cleanups.push(async () => agent.close());
+  await server.server.publisher.tick();
+  await job.client.post(`/api/bots/${job.botId}/pause`);
+  const received = [];
+  for (;;) {
+    const message = await agent.next();
+    if (message.type === "pause") break;
+    if (message.type === "publish_draft") received.push(message.draftId);
+  }
+  expect(received).toEqual([spec.draftId]);
 });
 
 async function fixture(disconnectGraceMs: number) {

@@ -1343,10 +1343,7 @@ async function onDraftEdit(deps: AgentEventDeps, conn: AgentConnection, event: D
   if (edited.kind === "ok") deps.push.push(conn.ownerId, { type: "draft_updated", draft: edited.draft });
 }
 
-/**
- * 只认发给这台电脑、还在 publishing、还是 attempt 那一次认领的草稿。重复报的、超时已经记失败的、
- * 重批以后旧那次晚到的，都不再改。
- */
+/** 平台可能已收到提交，待核实的稿件仍接受同一次认领的成功回执。 */
 async function onPublishResult(deps: AgentEventDeps, conn: AgentConnection, event: PublishResult): Promise<void> {
   const scope = {
     draftId: event.draftId,

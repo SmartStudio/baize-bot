@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type PublishDraftMessage, publishDraft, type PublisherDeps, X_PAGES } from "../src/publisher.js";
 import { chromeBinary, launchTestChrome, type TestChrome } from "./helpers/chrome.js";
 
-type SiteMode = "normal" | "logged-out" | "no-button" | "no-toast";
+type SiteMode = "stale" | "normal" | "logged-out" | "no-button" | "no-toast";
 
 interface Post {
   readonly text: string;
@@ -93,9 +93,15 @@ const readBody = async (request: IncomingMessage): Promise<Buffer> => {
 
 async function startX(mode: SiteMode) {
   const posts: Post[] = [];
+  const submissions: unknown[] = [];
   const server = createServer((request, response) => {
     void (async () => {
       const url = new URL(request.url ?? "/", "http://127.0.0.1");
+      if (request.method === "POST" && /^\/drafts\/[^/]+\/submit$/.test(url.pathname)) {
+        submissions.push({ path: url.pathname, body: JSON.parse((await readBody(request)).toString()) });
+        response.writeHead(mode === "stale" ? 409 : 204).end();
+        return;
+      }
       const html = (body: string): void => {
         response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
         response.end(body);
@@ -151,6 +157,7 @@ document.querySelector("#focal button").addEventListener("click", () => openComp
   return {
     url: `http://127.0.0.1:${address.port}`,
     posts,
+    submissions,
     close: async () => {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -280,6 +287,7 @@ describe.skipIf(chromeBinary === null)("X 发布器（真 Chrome 加假 X）", (
   const depsFor = (x: FakeX, stepMs = 3_000): PublisherDeps => ({
     dataDir,
     browser: { connection: async () => chrome.connection },
+    liveHub: () => ({ hub: { baseUrl: x.url }, gateway: { baseUrl: x.url, apiKey: "test" } }),
     x: {
       ...X_PAGES,
       composeUrl: `${x.url}/compose/post`,
@@ -288,12 +296,21 @@ describe.skipIf(chromeBinary === null)("X 发布器（真 Chrome 加假 X）", (
     limits: { totalMs: 30_000, stepMs },
   });
 
+  it("填完后认领已失效，不点发布", async () => {
+    const x = await site("stale");
+    const reply = await publishDraft(xMessage("x-stale", post("这一条已过期")), depsFor(x));
+    expect(x.posts).toEqual([]);
+    expect(x.submissions).toEqual([{ path: "/drafts/x-stale/submit", body: { attempt: ATTEMPT } }]);
+    expect(reply.result).toMatchObject({ status: "failed", reason: "error" });
+  });
+
   it("发一条带图的帖子，正文按行分好段，回 ok 带提示条上的帖子链接", async () => {
     const x = await site("normal");
     const images = [draftCopy(dataDir, "封面"), draftCopy(dataDir, "第二张")];
     const text = "第一行\n第二行\n\n空一行之后";
 
     const reply = await publishDraft(xMessage("x-ok", post(text, images)), depsFor(x));
+    expect(x.submissions).toHaveLength(1);
 
     expect(reply).toEqual({
       type: "publish_result",

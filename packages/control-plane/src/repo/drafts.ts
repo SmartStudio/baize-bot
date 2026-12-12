@@ -3,6 +3,7 @@ import {
   AccountId,
   BrowserPlatform,
   ComputerId,
+  PUBLISH_ATTEMPT_MS,
   Publication,
   UserId,
   type Account,
@@ -17,6 +18,7 @@ import {
   type DraftEdit,
   type DraftId,
   type DraftSpec,
+  type DraftStatus,
   type GroupId,
   type Message,
   type Platform,
@@ -236,11 +238,11 @@ class Rollback extends Error {}
 
 export type EditDraftResult =
   | { readonly kind: "ok"; readonly draft: Draft }
-  | { readonly kind: "run_closed" | "not_found" | "publishing_or_published" }
+  | { readonly kind: "run_closed" | "not_found" | "publishing_or_published" | "unconfirmed" }
   | { readonly kind: "invalid"; readonly error: string };
 
 /**
- * Bot 改一条自己在这个群里起的草稿，同群别的 Bot 起的当找不到。发出去的和正在发的不改。内容指纹没变就原样保留状态，
+ * Bot 改一条自己在这个群里起的草稿，同群别的 Bot 起的当找不到。发布中、待核实和已发布的都不改。内容指纹没变就原样保留状态，
  * 变了一律回到待批：已批的要重新批，退回的和发失败的也要人再看一眼。
  */
 export async function editDraft(
@@ -267,7 +269,9 @@ export async function editDraft(
       .for("update", { of: drafts });
     if (locked === undefined) return { kind: "not_found" };
     const current = locked.draft;
-    if (current.status === "publishing" || current.status === "published") return { kind: "publishing_or_published" };
+    if (current.status === "unconfirmed") return { kind: "unconfirmed" };
+    if (current.status === "publishing" || current.status === "submitting" || current.status === "published")
+      return { kind: "publishing_or_published" };
     const refusal =
       kindRefusal(current.content, content) ??
       (await contentRefusal(tx, owner.ownerId, { platform: current.platform, via: locked.via }, content));
@@ -280,7 +284,12 @@ export async function editDraft(
     const [row] = await tx
       .update(drafts)
       .set({ content, contentHash: hash, ...reopened })
-      .where(and(eq(drafts.id, draftId), notInArray(drafts.status, ["publishing", "published"])))
+      .where(
+        and(
+          eq(drafts.id, draftId),
+          notInArray(drafts.status, ["publishing", "submitting", "unconfirmed", "published"]),
+        ),
+      )
       .returning();
     return row === undefined ? { kind: "publishing_or_published" } : { kind: "ok", draft: toDraft(row) };
   });
@@ -562,7 +571,7 @@ export async function listAwaitingLogin(
  * 重新判一次 status，已经是 publishing 就不再命中。
  */
 export async function claimDueDrafts(
-  db: Db,
+  db: Db | Tx,
   now: Date,
   onlineComputers: readonly ComputerId[],
   onClaim?: (tx: Tx, claimed: readonly ClaimedDraft[]) => Promise<void>,
@@ -579,7 +588,7 @@ export async function claimDueDrafts(
       // 登录会话代次也在这条语句里抄：它和 login = 'valid' 是同一行同一刻看到的。
       .set({
         status: "publishing",
-        claimedAt: sql`date_trunc('milliseconds', now())`,
+        claimedAt: sql`date_trunc('milliseconds', clock_timestamp())`,
         claimedLoginGeneration: sql`${accounts.loginGeneration}`,
       })
       .from(accounts)
@@ -638,10 +647,6 @@ export async function claimDueDrafts(
   });
 }
 
-/**
- * 认领一条正在发的草稿的结论。只认还在 publishing 的：进程重启时已经记成失败的、结果报了两次的，
- * 都不再改。给了 claimedAt 就还要是那一次认领，超时被记失败又被重新批准重新抢的，旧结果不算数。
- */
 export type SettleScope = {
   readonly draftId: DraftId;
   /** 只结算这一次认领。发布循环用自己抢到时记的时刻，电脑报上来的用 publish_result 带回的 attempt。 */
@@ -650,10 +655,10 @@ export type SettleScope = {
   readonly computer?: { readonly ownerId: UserId; readonly computerId: ComputerId };
 };
 
-function settleWhere(scope: SettleScope): SQL | undefined {
+function settleWhere(scope: SettleScope, statuses: DraftStatus[]): SQL | undefined {
   return and(
     eq(drafts.id, scope.draftId),
-    eq(drafts.status, "publishing"),
+    inArray(drafts.status, statuses),
     scope.claimedAt === undefined ? undefined : eq(drafts.claimedAt, scope.claimedAt),
     scope.computer === undefined
       ? undefined
@@ -667,6 +672,20 @@ function settleWhere(scope: SettleScope): SQL | undefined {
   );
 }
 
+export async function beginComputerSubmission(db: Db, scope: Required<SettleScope>): Promise<boolean> {
+  const [row] = await db
+    .update(drafts)
+    .set({ status: "submitting" })
+    .where(
+      and(
+        settleWhere(scope, ["publishing"]),
+        sql`${drafts.claimedAt} > clock_timestamp() - ${PUBLISH_ATTEMPT_MS} * interval '1 millisecond'`,
+      ),
+    )
+    .returning({ id: drafts.id });
+  return row !== undefined;
+}
+
 /** 落账的链接和 id 按这条草稿的平台定：电脑报上来的链接要先过这个平台的域名。 */
 export async function settlePublished(
   db: Db,
@@ -678,7 +697,7 @@ export async function settlePublished(
     const [row] = await tx
       .update(drafts)
       .set({ status: "published", failure: null })
-      .where(settleWhere(scope))
+      .where(settleWhere(scope, ["publishing", "submitting", "unconfirmed"]))
       .returning();
     if (row === undefined) return null;
     const result = publishedOn(row.platform);
@@ -739,16 +758,14 @@ export async function settleFailed(
   rejected?: CredentialEvidence,
 ): Promise<{ draft: Draft; ownerId: UserId; login: LoginEffect } | null> {
   return db.transaction(async (tx) => {
-    await lockDraftDeliveries(tx, settleWhere(scope));
-    const [row] = await tx
-      .update(drafts)
-      .set({ status: "failed", failure: reason })
-      .where(settleWhere(scope))
-      .returning();
+    const condition = settleWhere(scope, ["publishing", "submitting"]);
+    await lockDraftDeliveries(tx, condition);
+    const [row] = await tx.update(drafts).set(failureValues(reason)).where(condition).returning();
     if (row === undefined) return null;
     await deleteDraftDownlinks(tx, [row.id]);
     const ownerId = UserId.parse(row.ownerId);
     const draft = toDraft(row);
+    if (draft.status === "unconfirmed") return { draft, ownerId, login: { kind: "unchanged" } };
     if (reason === "missing_scope") {
       if (rejected?.missingScope === undefined) throw new Error("缺授权范围的失败没带缺的是哪样");
       const marked = await markMissingScope(tx, {
@@ -790,15 +807,22 @@ function claimedSession(row: {
   return { kind: "migrated", claimedAt: row.claimedAt };
 }
 
-/** 抢到之后太久没有结论的，多半是发的那个进程没了。记成出错，不重发：平台那边可能已经发出去了。 */
+// 放行点击后平台可能已经收下，即使浏览器报错也不能断言没发出。
+function failureValues(reason: PublishFailureReason) {
+  return {
+    status: sql`case when ${drafts.status} = 'submitting' then 'unconfirmed' else 'failed' end`,
+    failure: sql`case when ${drafts.status} = 'submitting' then null else ${reason}::text end`,
+  };
+}
+
 export async function failStaleDrafts(db: Db, before: Date): Promise<{ draft: Draft; ownerId: UserId }[]> {
   return db.transaction(async (tx) => {
-    const condition = and(eq(drafts.status, "publishing"), lt(drafts.claimedAt, before));
+    const condition = and(inArray(drafts.status, ["publishing", "submitting"]), lt(drafts.claimedAt, before));
     const candidates = await lockDraftDeliveries(tx, condition);
     if (candidates.length === 0) return [];
     const rows = await tx
       .update(drafts)
-      .set({ status: "failed", failure: "error" })
+      .set(failureValues("error"))
       .where(and(condition, inArray(drafts.id, candidates)))
       .returning();
     await deleteDraftDownlinks(

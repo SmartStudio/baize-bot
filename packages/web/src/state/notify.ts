@@ -7,6 +7,7 @@ const TITLE: Record<Notice["kind"], string> = {
   result: "做完了",
   stuck: "卡住了",
   failed: "没办成",
+  unconfirmed: "发布结果待核实",
 };
 
 const PAGE_TITLE = "白泽 Bot";
@@ -48,7 +49,7 @@ export type NoticeSection = "pending" | "done";
 export type NoticeState = { fromNotice: true; noticeSection: NoticeSection | null };
 
 export const noticeTarget = (notice: Notice): { path: string; state: NoticeState } => {
-  if (notice.kind === "failed") {
+  if (notice.kind === "failed" || notice.kind === "unconfirmed") {
     const path = notice.groupId === null ? "/" : pathOf({ kind: "group", groupId: notice.groupId });
     return { path, state: { fromNotice: true, noticeSection: null } };
   }

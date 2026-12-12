@@ -2,6 +2,7 @@ import {
   BotId,
   DraftEditRequest,
   DraftId,
+  DraftSubmitRequest,
   GroupId,
   HubLaneSnapshot,
   RecallRequest,
@@ -17,7 +18,7 @@ import { computerAvailability, type AvailabilityAgents } from "../agent/computer
 import { requestSwitch } from "../agent/continuation.js";
 import type { Db } from "../db/client.js";
 import { computers } from "../db/schema.js";
-import { editDraft, type EditDraftResult } from "../repo/drafts.js";
+import { beginComputerSubmission, editDraft, type EditDraftResult } from "../repo/drafts.js";
 import { toComputer } from "../repo/rows.js";
 import { readWorkLane, recallWorkRecords } from "../repo/work-records.js";
 import type { PushHub } from "../ws/hub.js";
@@ -30,6 +31,7 @@ export const HUB_PATH = "/hub/v1";
 const EDIT_REFUSED: Record<Exclude<EditDraftResult["kind"], "ok" | "invalid">, { error: string; status: 404 | 409 }> = {
   run_closed: { error: "这一轮已经结束，改不了草稿", status: 409 },
   not_found: { error: "找不到这条草稿，照建草稿时拿到的 draftId 抄", status: 404 },
+  unconfirmed: { error: "这条草稿的发布结果待核实，不能再改，请先去平台查看是否已发出", status: 409 },
   publishing_or_published: { error: "这条草稿正在发或已经发出去了，不能再改，要发新的就另起一稿", status: 409 },
 };
 
@@ -64,6 +66,17 @@ export function createHub(deps: HubDeps): Hono<HubEnv> {
     });
     for (const one of pushes) deps.push.push(ownerId, one);
     return response;
+  });
+  app.post("/drafts/:draftId/submit", async (c) => {
+    const draftId = DraftId.safeParse(c.req.param("draftId"));
+    const request = DraftSubmitRequest.safeParse(await c.req.json().catch(() => null));
+    if (!draftId.success || !request.success) return c.json({ error: "草稿或认领时刻格式不对" }, 400);
+    const allowed = await beginComputerSubmission(deps.db, {
+      draftId: draftId.data,
+      claimedAt: new Date(request.data.attempt),
+      computer: { ownerId: c.get("ownerId"), computerId: c.get("computerId") },
+    });
+    return allowed ? c.body(null, 204) : c.json({ error: "这次发布已失效或已提交" }, 409);
   });
   app.post("/drafts/:draftId/edit", async (c) => {
     const ownerId = c.get("ownerId");

@@ -32,6 +32,8 @@ const STATUS: Record<DraftStatus, { label: string; tone: string }> = {
   pending: { label: "等你确认", tone: "badge-pending" },
   approved: { label: "已批", tone: "badge-accepted" },
   publishing: { label: "发布中", tone: "badge-running" },
+  submitting: { label: "发布中", tone: "badge-running" },
+  unconfirmed: { label: "待核实", tone: "badge-pending" },
   published: { label: "已发", tone: "badge-accepted" },
   failed: { label: "没发出去", tone: "badge-failed" },
   returned: { label: "已退回", tone: "badge-muted" },
@@ -150,7 +152,10 @@ const DraftOutcome = ({ draft, content }: { draft: Draft; content: ContentBook }
       ) : (
         <div className="draft-outcome">{scheduleText(draft)}</div>
       );
+    case "unconfirmed":
+      return <div className="draft-outcome">请先去平台查看是否已发出，避免重复发布。</div>;
     case "publishing":
+    case "submitting":
       return <div className="draft-outcome">正在发出</div>;
     case "published":
       return (
