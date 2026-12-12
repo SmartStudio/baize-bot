@@ -45,24 +45,34 @@
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: var(--space-1);
+  gap: var(--space-4);
   min-width: 0;
-  font: var(--type-caption);
+  margin: 0;
 }
 
-.brand-edit-pair del,
-.brand-edit-pair ins {
+.brand-edit-pair dt {
+  margin-bottom: var(--space-1);
+  color: var(--fg-3);
+  font: var(--type-label);
+}
+
+.brand-edit-pair dd {
+  margin: 0;
+  color: var(--fg-1);
+  font: var(--type-body);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
 .brand-edit-pair del {
-  color: var(--fg-4);
+  background: var(--danger-soft);
+  text-decoration-thickness: 1px;
 }
 
 .brand-edit-pair ins {
-  color: var(--fg-1);
-  text-decoration: none;
+  background: var(--success-soft);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .brand-edit > small {

@@ -199,7 +199,6 @@ type Props = {
 
 export const TaskCard = ({ task, memberIds, bots, onToggle, onOpenDetail }: Props) => {
   const done = task.checklist.filter((item) => item.done).length;
-  const current = task.currentBotId === null ? null : (bots[task.currentBotId]?.name ?? "Bot");
   const { actions } = useApp();
   const [goalEditing, setGoalEditing] = useState<GoalEditing>("closed");
   const [refresh, setRefresh] = useState<Refresh>({ status: "fresh" });
@@ -244,9 +243,6 @@ export const TaskCard = ({ task, memberIds, bots, onToggle, onOpenDetail }: Prop
           <Target size={12} aria-hidden="true" />
           {goal === null ? "定目标" : `目标 ${goalText(goal)}`}
         </button>
-        <span className="task-meta" data-testid="task-current">
-          当前 {current ?? "还没人接手"}
-        </span>
         <span className="task-card-right">
           <span className="task-members" aria-hidden="true">
             {memberIds.map((botId) => {

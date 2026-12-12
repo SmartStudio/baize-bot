@@ -1,18 +1,28 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { ChevronDown } from "lucide-react";
 import type { GroupId } from "@baize/shared";
+import { useEscapeToClose } from "./useEscapeToClose.js";
 
 type Props = {
   groupId: GroupId;
   // 桌上正有一手在打时多一句「这手作废」。
   handInPlay: boolean;
   onArchive: (groupId: GroupId) => Promise<unknown>;
+  more?: boolean;
 };
 
-// 解散是收不回的操作，入口放成不抢眼的次级按钮，点了先确认。成了之后侧栏移掉这个群，开着的页面自己回首页。
-export const ArchiveGroup = ({ groupId, handInPlay, onArchive }: Props) => {
+export const ArchiveGroup = ({ groupId, handInPlay, onArchive, more = false }: Props) => {
   const [open, setOpen] = useState(false);
   const [archiving, setArchiving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const summary = useRef<HTMLElement>(null);
+  const cancel = () => {
+    setOpen(false);
+    setError(null);
+    trigger.current?.focus();
+  };
+  useEscapeToClose(open && !archiving ? cancel : null);
 
   const confirm = () => {
     setArchiving(true);
@@ -23,16 +33,39 @@ export const ArchiveGroup = ({ groupId, handInPlay, onArchive }: Props) => {
     });
   };
 
+  const archiveButton = (
+    <button
+      ref={trigger}
+      type="button"
+      className="ghost-button archive-group-open"
+      data-testid="archive-group"
+      onClick={() => setOpen(true)}
+    >
+      解散群
+    </button>
+  );
+
   return (
     <>
-      <button
-        type="button"
-        className="ghost-button archive-group-open"
-        data-testid="archive-group"
-        onClick={() => setOpen(true)}
-      >
-        解散群
-      </button>
+      {more ? (
+        <details
+          className="project-more"
+          onKeyDown={(event) => {
+            if (event.key !== "Escape" || !event.currentTarget.open) return;
+            event.preventDefault();
+            event.currentTarget.open = false;
+            summary.current?.focus();
+          }}
+        >
+          <summary className="ghost-button" ref={summary}>
+            更多操作
+            <ChevronDown size={14} aria-hidden="true" />
+          </summary>
+          <div className="project-more-actions">{archiveButton}</div>
+        </details>
+      ) : (
+        archiveButton
+      )}
       {open ? (
         <div className="scrim" data-testid="archive-group-dialog">
           <div className="dialog" role="dialog" aria-modal="true" aria-label="解散这个群">
@@ -56,10 +89,8 @@ export const ArchiveGroup = ({ groupId, handInPlay, onArchive }: Props) => {
                 className="ghost-button"
                 data-testid="archive-group-cancel"
                 disabled={archiving}
-                onClick={() => {
-                  setOpen(false);
-                  setError(null);
-                }}
+                autoFocus
+                onClick={cancel}
               >
                 取消
               </button>

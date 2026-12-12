@@ -27,10 +27,37 @@ type Copy =
   | { kind: "busy" }
   | { kind: "failed" }
   | { kind: "too_long" }
+  | { kind: "scope_changed" }
   | { kind: "ready"; link: string; copied: boolean; preferences: number };
 
 // 分享包里偏好的条数上限，跟着契约走。超出的不默认带，到顶后没勾的勾不上，免得撞上「没打包成」。
 const PREFERENCE_MAX = BotTemplate.shape.preferences._def.maxLength?.value ?? 50;
+const SKILL_MAX = BotTemplate.shape.skills._def.maxLength?.value ?? 50;
+const PLUGIN_MAX = BotTemplate.shape.plugins._def.maxLength?.value ?? 20;
+
+const shareableUrl = (url: string): string => {
+  const parsed = new URL(url);
+  parsed.username = "";
+  parsed.password = "";
+  parsed.search = "";
+  parsed.hash = "";
+  return parsed.toString();
+};
+
+const shareContents = ({ skills, plugins, preferences }: Pick<BotTemplate, "skills" | "plugins" | "preferences">) =>
+  JSON.stringify({
+    skills: skills.map(({ name, steps }) => JSON.stringify([name, steps])).sort(),
+    plugins: plugins
+      .map(({ name, url, operations }) =>
+        JSON.stringify([
+          name,
+          url,
+          operations.map(({ name, needsApproval }) => JSON.stringify([name, needsApproval])).sort(),
+        ]),
+      )
+      .sort(),
+    preferences: preferences.map(({ text }) => text),
+  });
 
 export const ShareDialog = ({ bot, skills, plugins, preferences, onClose }: Props) => {
   const [more, setMore] = useState(false);
@@ -41,7 +68,7 @@ export const ShareDialog = ({ bot, skills, plugins, preferences, onClose }: Prop
   const [copy, setCopy] = useState<Copy>({ kind: "idle" });
   // 每次改勾选或再点复制都换号，号对不上的回包按旧勾选打的，直接丢。
   const copyTurn = useRef(0);
-  const copyButton = useRef<HTMLButtonElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
   const { actions } = useApp();
   // 默认带的是前 PREFERENCE_MAX 条公开偏好，按列表里的位置定，不随用户勾掉别的而顺延补上。
   const byDefault = new Set(
@@ -56,8 +83,17 @@ export const ShareDialog = ({ bot, skills, plugins, preferences, onClose }: Prop
   const inPack = new Set(chosen.map((preference) => preference.id));
   const full = chosen.length >= PREFERENCE_MAX;
 
-  // 包里的偏好变了（删了、改了私人、改了字），按旧内容打出来的链接和在途导出都不作数。
-  const contents = JSON.stringify(chosen.map((preference) => preference.text));
+  const skillGroup = skills.slice(0, SKILL_MAX);
+  const pluginGroup = plugins.slice(0, PLUGIN_MAX);
+  const sharedSkills = withSkills ? skillGroup : [];
+  const sharedPlugins = withPlugins ? pluginGroup : [];
+
+  const sharedPreferences = chosen.map(({ text }) => ({ text }));
+  const contents = shareContents({
+    skills: sharedSkills,
+    plugins: sharedPlugins.map((plugin) => ({ ...plugin, url: shareableUrl(plugin.url) })),
+    preferences: sharedPreferences,
+  });
   const seenContents = useRef(contents);
   useEffect(() => {
     if (seenContents.current === contents) return;
@@ -66,7 +102,7 @@ export const ShareDialog = ({ bot, skills, plugins, preferences, onClose }: Prop
     setCopy({ kind: "idle" });
   }, [contents]);
 
-  useEffect(() => copyButton.current?.focus(), []);
+  useEffect(() => closeButton.current?.focus(), []);
 
   // 关掉弹窗后旧导出还会回来，换号让它作废，不再碰剪贴板。
   useEffect(
@@ -80,8 +116,8 @@ export const ShareDialog = ({ bot, skills, plugins, preferences, onClose }: Prop
   const summary = shareSummary({
     botName: bot.name,
     hasTags: bot.tags.length > 0,
-    skills: withSkills ? skills.length : 0,
-    plugins: withPlugins ? plugins.length : 0,
+    skills: sharedSkills.length,
+    plugins: sharedPlugins.length,
     preferences: chosen.length,
     keptPrivate: preferences.filter((preference) => preference.private && !inPack.has(preference.id)).length,
   });
@@ -116,7 +152,11 @@ export const ShareDialog = ({ bot, skills, plugins, preferences, onClose }: Prop
       });
       if (exported === undefined || !current()) return;
       // 契约里偏好只有一个总开关，逐条挑在这里：私人那条用户自己勾上了也照带。
-      const template = BotTemplate.parse({ ...exported, preferences: chosen.map(({ text }) => ({ text })) });
+      const template = BotTemplate.parse({ ...exported, preferences: sharedPreferences });
+      if (shareContents(template) !== contents) {
+        setCopy({ kind: "scope_changed" });
+        return;
+      }
       packed = template.preferences.length;
       link = shareLinkOf(template, window.location.origin);
     } catch {
@@ -152,6 +192,7 @@ export const ShareDialog = ({ bot, skills, plugins, preferences, onClose }: Prop
             <b>分享 {bot.name}</b>
           </span>
           <button
+            ref={closeButton}
             type="button"
             className="icon-button edit-bot-close"
             data-testid="share-close"
@@ -161,19 +202,11 @@ export const ShareDialog = ({ bot, skills, plugins, preferences, onClose }: Prop
             <X size={16} aria-hidden="true" />
           </button>
         </header>
-        <p data-testid="share-summary">{summary}</p>
-        <button
-          type="button"
-          className="link-button"
-          data-testid="share-more"
-          aria-expanded={more}
-          onClick={() => setMore(!more)}
-        >
-          {more ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
-          自己挑带什么
-        </button>
-        {more ? (
-          <div className="field">
+        <p className="share-summary" data-testid="share-summary">
+          {summary}
+        </p>
+        <section className="share-scope" aria-label="分享清单">
+          <div>
             <label className="tool-bot-option">
               <input
                 type="checkbox"
@@ -181,8 +214,12 @@ export const ShareDialog = ({ bot, skills, plugins, preferences, onClose }: Prop
                 checked={withSkills}
                 onChange={(event) => choose(setWithSkills)(event.target.checked)}
               />
-              技能 {skills.length} 个{skills.length > 0 ? `：${skills.map((skill) => skill.name).join("、")}` : ""}
+              技能 {skillGroup.length} 个 · 整组选择
             </label>
+            <p>{sharedSkills.length > 0 ? sharedSkills.map((skill) => skill.name).join("、") : "不带技能"}</p>
+            {skills.length > skillGroup.length ? <small>最多带前 {SKILL_MAX} 个</small> : null}
+          </div>
+          <div>
             <label className="tool-bot-option">
               <input
                 type="checkbox"
@@ -190,35 +227,62 @@ export const ShareDialog = ({ bot, skills, plugins, preferences, onClose }: Prop
                 checked={withPlugins}
                 onChange={(event) => choose(setWithPlugins)(event.target.checked)}
               />
-              插件 {plugins.length} 个{plugins.length > 0 ? `：${plugins.map((plugin) => plugin.name).join("、")}` : ""}
-              。只带配置
+              插件 {pluginGroup.length} 个 · 整组选择，只带配置
             </label>
-            <span>记住的偏好</span>
-            {preferences.length > PREFERENCE_MAX ? (
-              <small className="dialog-note" data-testid="share-pref-limit">
-                最多带 {PREFERENCE_MAX} 条偏好，到了上限先勾掉一条再换
-              </small>
-            ) : null}
-            {preferences.length === 0 ? <small className="dialog-note">还没有。</small> : null}
-            {preferences.map((preference) => (
-              <label className="tool-bot-option" data-testid="share-pref" key={preference.id}>
-                <input
-                  type="checkbox"
-                  checked={inPack.has(preference.id)}
-                  disabled={full && !inPack.has(preference.id)}
-                  onChange={() => togglePreference(preference)}
-                />
-                {preference.text}
-                {preference.private ? (
-                  <small className="dialog-note">
-                    <Lock size={12} aria-hidden="true" />
-                    只和你的号有关，默认不带
+            <p>{sharedPlugins.length > 0 ? sharedPlugins.map((plugin) => plugin.name).join("、") : "不带插件"}</p>
+            {plugins.length > pluginGroup.length ? <small>最多带前 {PLUGIN_MAX} 个</small> : null}
+          </div>
+          <div>
+            <div className="share-preference-head">
+              <span>偏好 {chosen.length} 条</span>
+              <button
+                type="button"
+                className="link-button"
+                data-testid="share-more"
+                aria-expanded={more}
+                onClick={() => setMore(!more)}
+              >
+                {more ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+                调整偏好
+              </button>
+            </div>
+            {more ? (
+              <div className="field">
+                {preferences.length > PREFERENCE_MAX ? (
+                  <small className="dialog-note" data-testid="share-pref-limit">
+                    最多带 {PREFERENCE_MAX} 条偏好，到了上限先勾掉一条再换
                   </small>
                 ) : null}
-              </label>
-            ))}
+                {preferences.length === 0 ? <small className="dialog-note">还没有。</small> : null}
+                {preferences.map((preference) => (
+                  <label className="tool-bot-option" data-testid="share-pref" key={preference.id}>
+                    <input
+                      type="checkbox"
+                      checked={inPack.has(preference.id)}
+                      disabled={full && !inPack.has(preference.id)}
+                      onChange={() => togglePreference(preference)}
+                    />
+                    {preference.text}
+                    {preference.private ? (
+                      <small className="dialog-note">
+                        <Lock size={12} aria-hidden="true" />
+                        只和你的号有关，默认不带
+                      </small>
+                    ) : null}
+                  </label>
+                ))}
+              </div>
+            ) : chosen.length > 0 ? (
+              <ul>
+                {chosen.map((preference) => (
+                  <li key={preference.id}>{preference.text}</li>
+                ))}
+              </ul>
+            ) : (
+              <p>不带偏好</p>
+            )}
           </div>
-        ) : null}
+        </section>
         <p className="dialog-note" role="status" aria-live="polite">
           {copy.kind === "busy" ? "正在打包…" : ""}
         </p>
@@ -242,6 +306,11 @@ export const ShareDialog = ({ bot, skills, plugins, preferences, onClose }: Prop
             这个 Bot 内容太多，分享链接放不下，精简技能后再试
           </p>
         ) : null}
+        {copy.kind === "scope_changed" ? (
+          <p className="edit-bot-error" role="alert">
+            分享清单有变动。本次未复制，请刷新后重新核对。
+          </p>
+        ) : null}
         {copy.kind === "failed" ? (
           <p className="edit-bot-error" role="alert">
             没打包成，再试一次
@@ -252,7 +321,6 @@ export const ShareDialog = ({ bot, skills, plugins, preferences, onClose }: Prop
             取消
           </button>
           <button
-            ref={copyButton}
             type="button"
             className="primary-button"
             data-testid="share-copy"

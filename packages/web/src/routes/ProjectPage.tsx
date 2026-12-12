@@ -130,7 +130,7 @@ const Block = ({
   aside?: React.ReactNode;
   children: React.ReactNode;
 }) => (
-  <section className="project-block" data-testid={`project-${id}`}>
+  <section className={`project-block project-block-${id}`} data-testid={`project-${id}`}>
     <header className="project-block-head">
       <h3>{title}</h3>
       {aside}
@@ -202,9 +202,11 @@ export const ProjectPage = ({
   const goalWeek = goal?.kind === "read" ? weekDeltaText(goal.weekDelta) : null;
   const { turn, older } = latestTurnOf(data.latestTurn, data.olderTurns, messages);
   const working = data.working[0];
-  // 调整队伍就是跟主助理说一句：预填开头把话头递过去，已经打了字的不覆盖。
-  const adjustTeam = () => {
-    if (draft.trim() === "") setDraft(groupId, ADJUST_TEAM_DRAFT);
+  const starting =
+    turn.length === 0 && working === undefined && data.pending.length === 0 && data.achievements.length === 0;
+  const firstStep = starting ? task.checklist.find((item) => !item.done)?.text : undefined;
+  const prepareDraft = (text: string) => {
+    if (draft.trim() === "") setDraft(groupId, text);
     input.current?.focus();
   };
   const submit = (event: React.FormEvent) => {
@@ -224,7 +226,7 @@ export const ProjectPage = ({
 
   return (
     <main className="today-page" data-testid="project-page">
-      <div className="today-content">
+      <div className={`today-content${starting ? " project-quiet" : ""}`}>
         <header className="project-head">
           <div className="project-head-main">
             <h1>{task.title}</h1>
@@ -246,12 +248,9 @@ export const ProjectPage = ({
                       <b>{UNREAD_TEXT}</b> · 目标 {numberText(goal.target)} {goal.unit}
                     </span>
                   ) : (
-                    <>
-                      <span>
-                        <b>{numberText(goal.current)}</b> / {numberText(goal.target)} {goal.unit}
-                      </span>
-                      <progress value={goalBarValue(goal)} max={goal.target} aria-label={goalText(goal)} />
-                    </>
+                    <span>
+                      <b>{numberText(goal.current)}</b> / {numberText(goal.target)} {goal.unit}
+                    </span>
                   )}
                   {goalWeek === null ? null : (
                     <span className="project-up" data-testid="project-goal-week">
@@ -268,6 +267,11 @@ export const ProjectPage = ({
                   {text}
                 </span>
               ))}
+              {goal?.kind === "read" ? (
+                <span className="project-goal-bar today-progress">
+                  <progress value={goalBarValue(goal)} max={goal.target} aria-label={goalText(goal)} />
+                </span>
+              ) : null}
             </div>
             {task.metricSources.length === 0 ? null : (
               <ul className="project-metrics" data-testid="project-metrics">
@@ -308,21 +312,45 @@ export const ProjectPage = ({
               </ul>
             )}
           </div>
-          <button
-            type="button"
-            className="ghost-button project-open-group"
-            data-testid="project-open-group"
-            onClick={() => onOpenGroup(groupId)}
-          >
-            <MessagesSquare size={16} aria-hidden="true" />
-            进项目群
-          </button>
-          <ArchiveGroup groupId={groupId} handInPlay={false} onArchive={onArchive} />
+          <div className="project-actions">
+            <button
+              type="button"
+              className="primary-button project-open-group"
+              data-testid="project-open-group"
+              onClick={() => onOpenGroup(groupId)}
+            >
+              <MessagesSquare size={16} aria-hidden="true" />
+              进项目群
+            </button>
+            <ArchiveGroup groupId={groupId} handInPlay={false} onArchive={onArchive} more />
+          </div>
         </header>
         {error === null ? null : (
           <p className="today-refresh-error" role="status">
             {error}
           </p>
+        )}
+        {starting && members.length > 0 ? (
+          <div className="project-team-preview" data-testid="project-team-preview">
+            <b>项目队员</b>
+            {members.map((bot) => (
+              <span key={bot.id}>
+                <BotAvatar shape={bot.shape} hue={bot.hue} size="xs" />
+                {bot.name}
+              </span>
+            ))}
+          </div>
+        ) : null}
+        {firstStep === undefined ? null : (
+          <div className="project-first-step" data-testid="project-first-step">
+            <div>
+              <strong>第一步</strong>
+              <p>{firstStep}</p>
+            </div>
+            <button type="button" className="ghost-button" onClick={() => prepareDraft(firstStep)}>
+              用这条指令
+            </button>
+          </div>
         )}
         <form className="today-composer project-composer" onSubmit={submit}>
           <ComposerTextarea
@@ -348,26 +376,28 @@ export const ProjectPage = ({
             {sendError}
           </p>
         )}
-        <div className="project-thread" data-testid="project-thread">
-          <div className="project-latest" data-testid="project-latest-turn">
-            {turn.length === 0 ? (
-              <p className="today-empty">你还没在这个项目里说过话，在上面说一句就是第一轮</p>
-            ) : (
-              turn.map((message, at) => (
-                <TurnMessage message={message} before={turn[at - 1]} lookup={lookup} key={message.id} />
-              ))
-            )}
+        {starting ? null : (
+          <div className="project-thread" data-testid="project-thread">
+            <div className="project-latest" data-testid="project-latest-turn">
+              {turn.length === 0 ? (
+                <p className="today-empty">你还没在这个项目里说过话，在上面说一句就是第一轮</p>
+              ) : (
+                turn.map((message, at) => (
+                  <TurnMessage message={message} before={turn[at - 1]} lookup={lookup} key={message.id} />
+                ))
+              )}
+            </div>
+            <button
+              type="button"
+              className="project-older"
+              data-testid="project-older"
+              onClick={() => onOpenGroup(groupId)}
+            >
+              <History size={14} aria-hidden="true" />
+              {older > 0 ? `更早 ${older} 轮 · 完整对话在项目群里` : "完整对话在项目群里"}
+            </button>
           </div>
-          <button
-            type="button"
-            className="project-older"
-            data-testid="project-older"
-            onClick={() => onOpenGroup(groupId)}
-          >
-            <History size={14} aria-hidden="true" />
-            {older > 0 ? `更早 ${older} 轮 · 完整对话在项目群里` : "完整对话在项目群里"}
-          </button>
-        </div>
+        )}
         <Block
           title="等你"
           id="pending"
@@ -391,6 +421,7 @@ export const ProjectPage = ({
               await refresh();
             }}
           />
+          {starting ? <p className="project-empty-activity">还没有待处理事项或成果</p> : null}
         </Block>
         {data.plan !== null ? (
           <Block
@@ -516,7 +547,7 @@ export const ProjectPage = ({
             type="button"
             className="ghost-button project-adjust-team"
             data-testid="project-adjust-team"
-            onClick={adjustTeam}
+            onClick={() => prepareDraft(ADJUST_TEAM_DRAFT)}
           >
             <UserPlus size={14} aria-hidden="true" />
             调整队伍
