@@ -444,6 +444,11 @@ export const TodayPage = ({
 }: Props) => {
   const { status, data, error, refresh } = today;
   const [draft, setDraft] = useState("");
+  const draftVersion = useRef(0);
+  const updateDraft = (text: string) => {
+    draftVersion.current += 1;
+    setDraft(text);
+  };
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   // 和新建项目弹窗一样，一次进页内 requestId 不变，建桌失败再点不会建出第二张。
@@ -484,10 +489,13 @@ export const TodayPage = ({
     event.preventDefault();
     const text = draft.trim();
     if (sending || text.length === 0 || assistantGroupId === null) return;
+    const sentVersion = draftVersion.current;
     setSending(true);
     setSendError(null);
     void onSend(assistantGroupId, text)
-      .then(() => setDraft(""))
+      .then(() => {
+        if (draftVersion.current === sentVersion) updateDraft("");
+      })
       .catch(() => setSendError("没发出去，请重试"))
       .finally(() => setSending(false));
   };
@@ -520,7 +528,7 @@ export const TodayPage = ({
             disabled={disabled}
             aria-label="对主助理说一句"
             placeholder={disabled ? "主助理还没准备好" : "对主助理说一句，比如「下周多发点小红书」"}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => updateDraft(event.target.value)}
           />
           <button
             type="submit"
@@ -547,7 +555,7 @@ export const TodayPage = ({
               className="today-template"
               key={label}
               disabled={disabled}
-              onClick={() => setDraft(text ?? "")}
+              onClick={() => updateDraft(text ?? "")}
             >
               {label}
             </button>

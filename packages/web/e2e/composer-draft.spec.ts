@@ -181,6 +181,86 @@ test("聊天里发出去还没回音就去团队页，发失败了回到原群�
   await expect(input, "没发出去的话还回原群").toHaveValue("把 Globex 的报价发出去");
 });
 
+test("聊天发送失败时，回包不覆盖发送期间的新编辑", async ({ page }) => {
+  await login(page);
+  const send = await holdNextSend(page);
+  await openBot(page, "小销");
+  const input = page.getByTestId("composer-input");
+  await input.fill("第一条");
+  await input.press("Enter");
+  await send.arrived;
+  await expect(input).toHaveValue("");
+  await input.fill("第二条");
+
+  send.release("fail");
+  await expect(page.getByTestId("toast")).toHaveText("上游挂了");
+  await expect(input, "失败回包保留发送期间的新内容").toHaveValue("第二条");
+});
+
+test("项目页发送成功时，编辑版本变化后不清空草稿", async ({ page }) => {
+  await login(page);
+  const send = await holdNextSend(page);
+  await page.locator("[data-testid=group-item]").first().click();
+  const input = page.getByTestId("project-composer-input");
+  await input.fill("项目消息");
+  await page.getByTestId("project-composer-send").click();
+  await send.arrived;
+  await input.fill("");
+  await input.fill("项目消息");
+
+  send.release("pass");
+  await expect(page.getByTestId("project-latest-turn")).toContainText("项目消息");
+  await expect(input, "相同文字也可能是发送期间的新编辑，不应清空").toHaveValue("项目消息");
+});
+
+test("项目页发出消息后进群继续写，回包保留群里的新草稿", async ({ page }) => {
+  await login(page);
+  const send = await holdNextSend(page);
+  await page.locator("[data-testid=group-item]").first().click();
+  await page.getByTestId("project-composer-input").fill("发到群里");
+  await page.getByTestId("project-composer-send").click();
+  await send.arrived;
+  await page.getByTestId("project-open-group").click();
+  const input = page.getByTestId("composer-input");
+  await input.fill("接着写");
+
+  send.release("pass");
+  await expect(page.getByTestId("message-list")).toContainText("发到群里");
+  await expect(input).toHaveValue("接着写");
+});
+
+test("首页发送成功时，文字重写成同值也保留新编辑", async ({ page }) => {
+  await login(page);
+  const send = await holdNextSend(page);
+  const input = page.getByTestId("today-composer-input");
+  await input.fill("主助理消息");
+  await page.getByTestId("today-composer-send").click();
+  await send.arrived;
+  await input.fill("");
+  await input.fill("主助理消息");
+
+  send.release("pass");
+  await expect(page.getByTestId("today-composer-send")).toBeEnabled();
+  await expect(input, "首页按编辑版本保护草稿").toHaveValue("主助理消息");
+});
+
+test("菜单栏发送成功时，文字重写成同值也保留新编辑", async ({ page }) => {
+  await login(page);
+  await page.goto("/menubar");
+  await expect(page.getByTestId("menubar-page")).toBeVisible();
+  const send = await holdNextSend(page);
+  const input = page.getByTestId("menubar-page").locator("input");
+  await input.fill("菜单栏消息");
+  await input.press("Enter");
+  await send.arrived;
+  await input.fill("");
+  await input.fill("菜单栏消息");
+
+  send.release("pass");
+  await expect(page.getByRole("button", { name: "发送", exact: true })).toBeEnabled();
+  await expect(input, "菜单栏按编辑版本保护草稿").toHaveValue("菜单栏消息");
+});
+
 test("项目页的输入框也是多行的：Shift+Enter 换行，换行到项目群里还在，Enter 发送", async ({ page }) => {
   await login(page);
   await page.locator("[data-testid=group-item]").first().click();

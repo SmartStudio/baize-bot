@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { SendHorizontal } from "lucide-react";
 import type { ApprovalId, DecideApprovalRequest, GroupId } from "@baize/shared";
 import { TodayPending } from "./TodayPage.js";
@@ -12,6 +12,11 @@ type Props = {
 export const MenubarPage = ({ onSend, onDecide }: Props) => {
   const { status, data, error, refresh } = useToday();
   const [draft, setDraft] = useState("");
+  const draftVersion = useRef(0);
+  const updateDraft = (text: string) => {
+    draftVersion.current += 1;
+    setDraft(text);
+  };
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
 
@@ -63,10 +68,13 @@ export const MenubarPage = ({ onSend, onDecide }: Props) => {
           event.preventDefault();
           const text = draft.trim();
           if (disabled || sending || text.length === 0 || data.assistantGroupId === null) return;
+          const sentVersion = draftVersion.current;
           setSending(true);
           setSendError(null);
           void onSend(data.assistantGroupId, text)
-            .then(() => setDraft(""))
+            .then(() => {
+              if (draftVersion.current === sentVersion) updateDraft("");
+            })
             .catch(() => setSendError("没发出去，请重试"))
             .finally(() => setSending(false));
         }}
@@ -76,7 +84,7 @@ export const MenubarPage = ({ onSend, onDecide }: Props) => {
           disabled={disabled}
           aria-label="对主助理说一句"
           placeholder={disabled ? "主助理还没准备好" : "对主助理说一句"}
-          onChange={(event) => setDraft(event.target.value)}
+          onChange={(event) => updateDraft(event.target.value)}
         />
         <button
           type="submit"

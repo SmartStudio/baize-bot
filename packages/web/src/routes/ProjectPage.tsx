@@ -29,7 +29,7 @@ import { previewOf } from "../components/messages/preview.js";
 import type { BotLookup } from "../components/messages/MessageView.js";
 import type { Conversation } from "../state/types.js";
 import { byCreatedAt } from "../state/order.js";
-import { setDraft, useComposerDraft } from "../state/composer-drafts.js";
+import { getDraftVersion, setDraft, useComposerDraft } from "../state/composer-drafts.js";
 import { ComposerTextarea } from "../components/ComposerTextarea.js";
 import { dueTextOf } from "../components/TaskCard.js";
 import {
@@ -211,10 +211,13 @@ export const ProjectPage = ({
     event.preventDefault();
     const text = draft.trim();
     if (sending || text.length === 0) return;
+    const sentVersion = getDraftVersion(groupId);
     setSending(true);
     setSendError(null);
     void onSend(groupId, text)
-      .then(() => setDraft(groupId, ""))
+      .then(() => {
+        if (getDraftVersion(groupId) === sentVersion) setDraft(groupId, "");
+      })
       .catch(() => setSendError("没发出去，请重试"))
       .finally(() => setSending(false));
   };
