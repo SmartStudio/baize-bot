@@ -36,6 +36,7 @@ import {
   type Settings,
   type Skill,
   type SkillId,
+  type TaskId,
   type ToolConnection,
   type ToolConnectionId,
   type TopicTask,
@@ -73,6 +74,8 @@ export const MESSAGE_GAP_ATTEMPTS = 3;
 
 // 一个群里一个 Bot 选的电脑。货架按行 id 记号，同一个 Bot 在不同群里各是一行，所以 id 拼上群。
 export type ChoiceEntry = ComputerChoices[number] & { readonly id: string };
+
+export type MetricsUnsyncedReason = "saved" | "uncertain";
 
 export type LoginPhase = { kind: "idle" } | { kind: "submitting" } | { kind: "failed"; message: string };
 
@@ -206,6 +209,8 @@ export type AppState =
       deletedBotIds: BotId[];
       // 导入带了插件、工具表还没对上的 Bot。同步在导入弹窗之外也作数，关了弹窗单聊头上还能补同步。
       toolsUnsynced: BotId[];
+      // 指标写入或补读没认回服务端最新快照时锁住后续修改，直到刷新或推送带来最新任务卡。
+      metricsUnsynced: Partial<Record<TaskId, MetricsUnsyncedReason>>;
       loads: Partial<Record<LoadKey, LoadStatus>>;
     };
 
@@ -241,6 +246,8 @@ export type Action =
   | { type: "group_turn"; turn: GroupTurn }
   | { type: "turns_cleared" }
   | { type: "task_updated"; task: TopicTask }
+  | { type: "task_metrics_unsynced"; taskId: TaskId; reason: MetricsUnsyncedReason }
+  | { type: "task_metrics_synced"; taskId: TaskId }
   | { type: "messages_set"; groupId: GroupId; messages: Message[]; hasMore: boolean; seq: Seq }
   | { type: "older_messages_loaded"; groupId: GroupId; before: MessageId; messages: Message[]; hasMore: boolean }
   | { type: "message_upserted"; message: Message; seq: Seq }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BotId, GroupId, Message, MessageId, type Bot, type ToolConnection } from "@baize/shared";
+import { BotId, GroupId, Message, MessageId, TaskId, TopicTask, type Bot, type ToolConnection } from "@baize/shared";
 import { reduceGroups } from "./groups.js";
 import { createClock, emptyShelf, type Seq } from "./stamped.js";
 import type { Action, ReadyState } from "./types.js";
@@ -893,5 +893,55 @@ describe("往上翻群历史", () => {
       "m7",
       "m8",
     ]);
+  });
+});
+
+describe("指标同步失败标记 metricsUnsynced", () => {
+  const TASK_ID = TaskId.parse("tsk_sync_1");
+  const OTHER_TASK_ID = TaskId.parse("tsk_sync_2");
+  const taskOf = (id: TaskId) =>
+    TopicTask.parse({
+      id,
+      groupId: GROUP_ID,
+      number: "T-0001",
+      title: "同步测试",
+      summary: "",
+      cadence: "",
+      dueAt: null,
+      checklist: [],
+      currentBotId: null,
+      handled: [],
+      status: "active",
+      goal: null,
+      metricSources: [],
+      metric: { kind: "unread" },
+      metrics: [],
+    });
+
+  it("记录失步并在收到同卡 task_updated 或 task_metrics_synced 时清除，其他卡不影响", () => {
+    const base = { ...initial, metricsUnsynced: {} };
+    const marked = reduceGroups(base, {
+      type: "task_metrics_unsynced",
+      taskId: TASK_ID,
+      reason: "saved",
+    });
+    expect(marked.metricsUnsynced[TASK_ID]).toBe("saved");
+
+    const otherUpdated = reduceGroups(marked, { type: "task_updated", task: taskOf(OTHER_TASK_ID) });
+    expect(otherUpdated.metricsUnsynced[TASK_ID]).toBe("saved");
+
+    const sameUpdated = reduceGroups(otherUpdated, { type: "task_updated", task: taskOf(TASK_ID) });
+    expect(sameUpdated.metricsUnsynced[TASK_ID]).toBeUndefined();
+
+    const uncertain = reduceGroups(base, {
+      type: "task_metrics_unsynced",
+      taskId: TASK_ID,
+      reason: "uncertain",
+    });
+    const cleared = reduceGroups(uncertain, {
+      type: "task_metrics_synced",
+      taskId: TASK_ID,
+    });
+    expect(cleared.metricsUnsynced[TASK_ID]).toBeUndefined();
   });
 });

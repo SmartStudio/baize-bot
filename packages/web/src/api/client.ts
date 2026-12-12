@@ -157,10 +157,12 @@ export type BotDraft = {
   notify?: boolean;
 };
 
+export type GoalPatch = Omit<ProjectGoal, "metric"> & { metric?: ProjectGoal["metric"] };
+
 export type TaskPatch =
   | { checklist: ChecklistItem[] }
-  | { goal: ProjectGoal | null }
-  | { metricSources: MetricSource[]; goal?: ProjectGoal | null };
+  | { goal: GoalPatch | null }
+  | { metricSources: MetricSource[]; goal?: GoalPatch | null };
 
 // 带 signal 的一份给一次登录会话用，登出时整批取消。
 export const createApi = (signal?: AbortSignal) => {

@@ -24,7 +24,6 @@ import {
   type BotTemplate,
   type ExportTemplateRequest,
   type ChecklistItem,
-  type ProjectGoal,
   type DecideApprovalRequest,
   type GrantId,
   type GroupId,
@@ -54,7 +53,7 @@ import {
   type TopicTask,
   type User,
 } from "@baize/shared";
-import { RequestFailed, type Api, type BotDraft } from "../api/client.js";
+import { RequestFailed, type Api, type BotDraft, type GoalPatch } from "../api/client.js";
 import { applyTheme } from "./theme.js";
 import { noticeTarget } from "./notify.js";
 import { createPushHandlers, dispatchServerPush } from "./push.js";
@@ -92,10 +91,10 @@ export type AppActions = {
   exportTemplate: (botId: BotId, choice: ExportTemplateRequest) => Promise<BotTemplate | undefined>;
   updateBot: (botId: BotId, draft: BotDraft) => Promise<void>;
   setChecklist: (task: TopicTask, checklist: ChecklistItem[]) => Promise<void>;
-  setTaskGoal: (task: TopicTask, goal: ProjectGoal | null) => Promise<void>;
+  setTaskGoal: (task: TopicTask, goal: GoalPatch | null) => Promise<void>;
   setMetricSources: (
     task: TopicTask,
-    patch: { metricSources: MetricSource[]; goal?: ProjectGoal | null },
+    patch: { metricSources: MetricSource[]; goal?: GoalPatch | null },
   ) => Promise<void>;
   // 只重读群列表认回这张任务卡，不重发写入。
   reloadTask: (task: TaskId) => Promise<void>;
@@ -523,14 +522,29 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       setChecklist: signedIn((scope, task: TopicTask, checklist: ChecklistItem[]) =>
         taskPushes.save(scope, task, { checklist }),
       ),
-      setTaskGoal: signedIn((scope, task: TopicTask, goal: ProjectGoal | null) =>
-        taskPushes.save(scope, task, { goal }),
-      ),
+      setTaskGoal: signedIn((scope, task: TopicTask, goal: GoalPatch | null) => taskPushes.save(scope, task, { goal })),
       setMetricSources: signedIn(
-        (scope, task: TopicTask, patch: { metricSources: MetricSource[]; goal?: ProjectGoal | null }) =>
-          taskPushes.save(scope, task, patch),
+        async (scope, task: TopicTask, patch: { metricSources: MetricSource[]; goal?: GoalPatch | null }) => {
+          try {
+            await taskPushes.save(scope, task, patch);
+          } catch (cause) {
+            if (cause instanceof TaskRefreshFailed) {
+              scope.put({ type: "task_metrics_unsynced", taskId: task.id, reason: "saved" });
+            } else if (
+              !scope.session.signal.aborted &&
+              !isUnauthorized(cause) &&
+              (!(cause instanceof RequestFailed) || cause.status >= 500)
+            ) {
+              scope.put({ type: "task_metrics_unsynced", taskId: task.id, reason: "uncertain" });
+            }
+            throw cause;
+          }
+        },
       ),
-      reloadTask: signedIn((scope, task: TaskId) => taskPushes.confirm(scope, task)),
+      reloadTask: signedIn(async (scope, task: TaskId) => {
+        await taskPushes.confirm(scope, task);
+        scope.put({ type: "task_metrics_synced", taskId: task });
+      }),
       loadMessages: signedIn((scope, groupId: GroupId, after: Seq) =>
         loadBucket(scope, `messages:${groupId}`, after, async (seq) => {
           const { put } = scope;

@@ -1,3 +1,4 @@
+import type { WebSocketRoute } from "@playwright/test";
 import { GroupListResponse, type TopicTask } from "@baize/shared";
 import {
   EMAIL,
@@ -44,7 +45,7 @@ test("没有已连账号时提示并可直达账号设置", async ({ page, reque
   await expect(form.getByTestId("metric-source-save")).toBeDisabled();
 
   await form.getByTestId("metric-source-kind").selectOption("x_followers");
-  await expect(form.getByTestId("metric-source-no-account")).toContainText("还没有已接口授权的 X 账号");
+  await expect(form.getByTestId("metric-source-no-account")).toContainText("还没有通过接口授权的 X 账号");
   await expect(form.getByTestId("metric-source-save")).toBeDisabled();
 
   await form.getByTestId("metric-source-open-accounts").click();
@@ -232,4 +233,175 @@ test("390px 窄屏打开指标表单无横向溢出", async ({ page }) => {
     clientWidth: document.documentElement.clientWidth,
   }));
   expect(scrollWidth).toBeLessThanOrEqual(clientWidth);
+});
+
+type PushProxy = { offline: boolean; sides: WebSocketRoute[] };
+
+const proxyPush = async (page: Page): Promise<PushProxy> => {
+  const socket: PushProxy = { offline: false, sides: [] };
+  await page.routeWebSocket("**/api/ws", (ws) => {
+    const server = ws.connectToServer();
+    const side = socket.sides.length;
+    ws.onMessage((message) => server.send(message));
+    server.onMessage((message) => {
+      if (!socket.offline && side === socket.sides.length - 1) ws.send(message);
+    });
+    socket.sides.push(ws);
+  });
+  return socket;
+};
+
+test("保存指标后补读失败时锁定修改，重新读取后恢复且不覆盖服务端数据", async ({ page, request }) => {
+  const socket = await proxyPush(page);
+  await loginApi(request);
+  const initial = await orderTask(request);
+  const first = { kind: "reported" as const, platform: "xiaohongshu" as const, label: "已有指标" };
+  expect((await request.patch(`/api/tasks/${initial.id}`, { data: { metricSources: [first] } })).status()).toBe(200);
+
+  await login(page);
+  await openOrderProject(page);
+  await expect(page.getByTestId("project-metric")).toHaveCount(1);
+
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let held = false;
+  await page.route("**/api/tasks/*", async (route) => {
+    held = true;
+    await gate;
+    await route.fulfill({ response: await route.fetch() });
+  });
+
+  await page.getByTestId("project-metric-add").click();
+  const form = page.getByTestId("project-metric-form");
+  await form.getByTestId("metric-source-kind").selectOption("reported");
+  await form.getByTestId("metric-source-label").fill("新指标");
+  await form.getByTestId("metric-source-save").click();
+  await expect.poll(() => held).toBe(true);
+
+  expect((await request.patch(`/api/tasks/${initial.id}`, { data: { cadence: "每周一" } })).status()).toBe(200);
+  await expect(page.getByTestId("project-cadence")).toContainText("每周一");
+
+  socket.offline = true;
+  await page.route("**/api/groups?for=task", (route) =>
+    route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "补读失败" }) }),
+  );
+  release();
+  await page.unroute("**/api/tasks/*");
+
+  const notice = page.getByTestId("project-metrics-refresh-failed");
+  await expect(notice).toBeVisible();
+  await expect(page.getByTestId("project-metric-form")).toHaveCount(0);
+  await expect(page.getByTestId("project-metric")).toHaveCount(1);
+  await expect(page.getByTestId("project-metric-add")).toBeDisabled();
+  await expect(page.getByTestId("project-metric-edit").first()).toBeDisabled();
+  await expect(page.getByTestId("project-metric-remove").first()).toBeDisabled();
+
+  await page.getByTestId("today-nav").click();
+  await openOrderProject(page);
+  await expect(notice).toBeVisible();
+  await expect(page.getByTestId("project-metric-add")).toBeDisabled();
+  await expect(page.getByTestId("project-metric-edit").first()).toBeDisabled();
+  await expect(page.getByTestId("project-metric-remove").first()).toBeDisabled();
+
+  await page.unroute("**/api/groups?for=task");
+  await notice.getByRole("button", { name: "重新读取" }).click();
+  await expect(notice).toHaveCount(0);
+  await expect(page.getByTestId("project-metric")).toHaveCount(2);
+  await expect(page.getByTestId("project-metric").nth(1)).toContainText("新指标");
+  await expect(page.getByTestId("project-metric-add")).toBeEnabled();
+
+  await page.getByTestId("project-metric-add").click();
+  const nextForm = page.getByTestId("project-metric-form");
+  await nextForm.getByTestId("metric-source-kind").selectOption("reported");
+  await nextForm.getByTestId("metric-source-label").fill("第三个指标");
+  await nextForm.getByTestId("metric-source-save").click();
+  await expect(page.getByTestId("project-metric")).toHaveCount(3);
+  expect((await orderTask(request)).metricSources.map((s) => (s.kind === "reported" ? s.label : s.kind))).toEqual([
+    "已有指标",
+    "新指标",
+    "第三个指标",
+  ]);
+});
+
+test("目标表单打开期间来源被改名，只改目标数不把追踪指标清成手记", async ({ page, request }) => {
+  await loginApi(request);
+  const task = await orderTask(request);
+  const oldSource = { kind: "reported" as const, platform: "xiaohongshu" as const, label: "旧指标" };
+  expect(
+    (
+      await request.patch(`/api/tasks/${task.id}`, {
+        data: {
+          metricSources: [oldSource],
+          goal: { target: 1000, unit: "粉", dueAt: null, metric: "reported:旧指标" },
+        },
+      })
+    ).status(),
+  ).toBe(200);
+
+  await login(page);
+  await openOrderProject(page);
+  await page.getByTestId("project-open-group").click();
+  await page.getByTestId("task-goal").click();
+  const form = page.getByTestId("task-goal-form");
+  await expect(form.getByTestId("task-goal-metric")).toHaveValue("reported:旧指标");
+
+  const newSource = { kind: "reported" as const, platform: "xiaohongshu" as const, label: "新指标" };
+  expect(
+    (
+      await request.patch(`/api/tasks/${task.id}`, {
+        data: {
+          metricSources: [newSource],
+          goal: { target: 1000, unit: "粉", dueAt: null, metric: "reported:新指标" },
+        },
+      })
+    ).status(),
+  ).toBe(200);
+
+  await expect(form.getByTestId("task-goal-metric")).toHaveValue("reported:新指标");
+  await expect(form.getByTestId("task-goal-metric-switch")).toHaveCount(0);
+
+  await form.getByTestId("task-goal-target").fill("2000");
+  await form.getByTestId("task-goal-save").click();
+  await expect(form).toHaveCount(0);
+  expect((await orderTask(request)).goal).toEqual({
+    target: 2000,
+    unit: "粉",
+    dueAt: null,
+    metric: "reported:新指标",
+  });
+
+  await page.getByTestId("task-goal").click();
+  await form.getByTestId("task-goal-metric").selectOption("");
+  await form.getByTestId("task-goal-save").click();
+  await expect(form).toHaveCount(0);
+  expect((await orderTask(request)).goal?.metric).toBeNull();
+});
+
+test("reported 指标名带首尾空白的 40 字不被截断，超过 40 字提示错误", async ({ page, request }) => {
+  await loginApi(request);
+  await login(page);
+  await openOrderProject(page);
+
+  const forty = "长".repeat(40);
+  await page.getByTestId("project-metric-add").click();
+  let form = page.getByTestId("project-metric-form");
+  await form.getByTestId("metric-source-kind").selectOption("reported");
+  await form.getByTestId("metric-source-label").fill(` ${forty} `);
+  await form.getByTestId("metric-source-save").click();
+  await expect(form).toHaveCount(0);
+  await expect(page.getByTestId("project-metric")).toHaveCount(1);
+  await expect(page.getByTestId("project-metric").nth(0)).toContainText(forty);
+  expect((await orderTask(request)).metricSources).toEqual([
+    { kind: "reported", platform: "xiaohongshu", label: forty },
+  ]);
+
+  await page.getByTestId("project-metric-add").click();
+  form = page.getByTestId("project-metric-form");
+  await form.getByTestId("metric-source-kind").selectOption("reported");
+  await form.getByTestId("metric-source-label").fill("长".repeat(41));
+  await form.getByTestId("metric-source-save").click();
+  await expect(form.getByTestId("metric-source-error")).toHaveText("指标名最多 40 个字");
+  await expect(page.getByTestId("project-metric")).toHaveCount(1);
 });

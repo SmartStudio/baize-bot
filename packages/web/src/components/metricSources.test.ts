@@ -114,12 +114,18 @@ describe("addMetricSourcePatch", () => {
     }
   });
 
-  it("校验 Bot 报的数名字非空且不超过 40 字", () => {
+  it("校验 Bot 报的数名字非空且不超过 40 字，首尾带空白的 40 字应原样保留", () => {
     const empty = makeTask();
     expect(addMetricSourcePatch(empty, { kind: "reported", platform: "xiaohongshu", label: "   " }).ok).toBe(false);
-    expect(addMetricSourcePatch(empty, { kind: "reported", platform: "xiaohongshu", label: "字".repeat(41) }).ok).toBe(
-      false,
-    );
+    expect(addMetricSourcePatch(empty, { kind: "reported", platform: "xiaohongshu", label: "长".repeat(41) })).toEqual({
+      ok: false,
+      error: "指标名最多 40 个字",
+    });
+    const forty = "长".repeat(40);
+    expect(addMetricSourcePatch(empty, { kind: "reported", platform: "xiaohongshu", label: ` ${forty}` })).toEqual({
+      ok: true,
+      patch: { metricSources: [{ kind: "reported", platform: "xiaohongshu", label: forty }] },
+    });
   });
 
   it("按 metricKeyOf 拒绝重复指标（含跨账号同仓库、跨平台同名）", () => {

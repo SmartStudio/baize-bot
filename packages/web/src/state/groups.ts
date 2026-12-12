@@ -1,4 +1,4 @@
-import type { BotId, Group, GroupId, GroupListItem, Message, MessageId, TopicTask } from "@baize/shared";
+import type { BotId, Group, GroupId, GroupListItem, Message, MessageId, TaskId, TopicTask } from "@baize/shared";
 import { newer, shelfLoad, shelfPrepend, shelfRow, shelfWrite, type Seq } from "./stamped.js";
 import type {
   Action,
@@ -189,6 +189,16 @@ const conversationOf = (group: Group, task: TopicTask): Conversation => {
   return { kind: "team", botIds: group.botIds, chiefBotId: group.chiefBotId, task, poker: false, ...base };
 };
 
+const clearMetricsUnsynced = (
+  current: ReadyState["metricsUnsynced"],
+  taskId: TaskId,
+): ReadyState["metricsUnsynced"] => {
+  if (current[taskId] === undefined) return current;
+  const next = { ...current };
+  delete next[taskId];
+  return next;
+};
+
 export const reduceGroups = (state: ReadyState, action: Action): ReadyState => {
   switch (action.type) {
     case "bot_created": {
@@ -288,9 +298,20 @@ export const reduceGroups = (state: ReadyState, action: Action): ReadyState => {
     case "task_updated":
       return {
         ...state,
+        metricsUnsynced: clearMetricsUnsynced(state.metricsUnsynced, action.task.id),
         conversations: state.conversations.map((c) =>
           c.kind === "team" && c.task.id === action.task.id ? { ...c, task: action.task } : c,
         ),
+      };
+    case "task_metrics_unsynced":
+      return {
+        ...state,
+        metricsUnsynced: { ...state.metricsUnsynced, [action.taskId]: action.reason },
+      };
+    case "task_metrics_synced":
+      return {
+        ...state,
+        metricsUnsynced: clearMetricsUnsynced(state.metricsUnsynced, action.taskId),
       };
     case "messages_set": {
       // 历史不是全量，本地有它没有的消息照留。侧栏的最近一条和漏档记录跟着这份历史一起刷新。

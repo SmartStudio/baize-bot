@@ -12,6 +12,7 @@ import {
 } from "@baize/shared";
 import { RequestFailed } from "../api/client.js";
 import { TaskRefreshFailed } from "../state/app.js";
+import type { MetricsUnsyncedReason } from "../state/types.js";
 import { UNREAD_TEXT, metricNameOf, numberText, weekDeltaOf, weekDeltaText } from "../state/project.js";
 import { PLATFORM } from "./messages/content.js";
 import { dueTextOf } from "./TaskCard.js";
@@ -38,6 +39,7 @@ type FormMode =
 type Props = {
   task: TopicTask;
   accounts: readonly Account[];
+  unsynced: MetricsUnsyncedReason | null;
   now: Date;
   onSave: (patch: MetricSourcesPatch) => Promise<void>;
   onReload: () => Promise<void>;
@@ -45,11 +47,26 @@ type Props = {
   onOpenAccounts: () => void;
 };
 
-export const ProjectMetrics = ({ task, accounts, now, onSave, onReload, onLoadAccounts, onOpenAccounts }: Props) => {
+export const ProjectMetrics = ({
+  task,
+  accounts,
+  unsynced,
+  now,
+  onSave,
+  onReload,
+  onLoadAccounts,
+  onOpenAccounts,
+}: Props) => {
   const [mode, setMode] = useState<FormMode>({ kind: "closed" });
   const [saving, setSaving] = useState(false);
-  const [refresh, setRefresh] = useState<"fresh" | "failed" | "reading">("fresh");
+  const [reading, setReading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const locked = saving || unsynced !== null;
+  if (!saving && unsynced !== null && mode.kind !== "closed") {
+    setMode({ kind: "closed" });
+    setError(null);
+  }
 
   const atCap = task.metricSources.length >= MAX_METRIC_SOURCES;
   const [wasAtCap, setWasAtCap] = useState(atCap);
@@ -71,12 +88,14 @@ export const ProjectMetrics = ({ task, accounts, now, onSave, onReload, onLoadAc
   }
 
   const openAdd = () => {
+    if (locked) return;
     setError(null);
     setMode({ kind: "add", draft: defaultMetricDraft("github_stars", accounts) });
     void onLoadAccounts().catch(() => undefined);
   };
 
   const openEdit = (index: number, source: MetricSource) => {
+    if (locked) return;
     setError(null);
     setMode({ kind: "edit", index, targetKey: metricKeyOf(source), draft: draftFromMetricSource(source, accounts) });
     void onLoadAccounts().catch(() => undefined);
@@ -88,31 +107,32 @@ export const ProjectMetrics = ({ task, accounts, now, onSave, onReload, onLoadAc
   };
 
   const runSave = async (patch: MetricSourcesPatch) => {
+    if (locked) return;
     setSaving(true);
     setError(null);
-    setRefresh("fresh");
     try {
       await onSave(patch);
       setMode({ kind: "closed" });
     } catch (cause) {
-      if (cause instanceof TaskRefreshFailed) {
-        setRefresh("failed");
+      if (cause instanceof TaskRefreshFailed || !(cause instanceof RequestFailed) || cause.status >= 500) {
         setMode({ kind: "closed" });
         return;
       }
-      setError(cause instanceof RequestFailed ? (cause.reason ?? "没存上，再试一次") : "没存上，再试一次");
+      setError(cause.reason ?? "没存上，再试一次");
     } finally {
       setSaving(false);
     }
   };
 
   const reread = async () => {
-    setRefresh("reading");
+    if (reading) return;
+    setReading(true);
     try {
       await onReload();
-      setRefresh("fresh");
     } catch {
-      setRefresh("failed");
+      // 没读回最新快照时保持失步锁定，由横幅留给用户再试。
+    } finally {
+      setReading(false);
     }
   };
 
@@ -131,7 +151,7 @@ export const ProjectMetrics = ({ task, accounts, now, onSave, onReload, onLoadAc
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (mode.kind === "closed" || saving) return;
+    if (mode.kind === "closed" || locked) return;
     const draft = resolvedDraft(mode.draft);
     const result =
       mode.kind === "add" ? addMetricSourcePatch(task, draft) : editMetricSourcePatch(task, mode.index, draft);
@@ -199,7 +219,7 @@ export const ProjectMetrics = ({ task, accounts, now, onSave, onReload, onLoadAc
                     type="button"
                     className="link-button project-metric-action"
                     data-testid="project-metric-edit"
-                    disabled={saving}
+                    disabled={locked}
                     onClick={() => openEdit(index, source)}
                   >
                     编辑
@@ -208,7 +228,7 @@ export const ProjectMetrics = ({ task, accounts, now, onSave, onReload, onLoadAc
                     type="button"
                     className="link-button project-metric-action project-metric-remove"
                     data-testid="project-metric-remove"
-                    disabled={saving}
+                    disabled={locked}
                     onClick={() => void runSave(removeMetricSourcePatch(task, key))}
                   >
                     移除
@@ -229,7 +249,7 @@ export const ProjectMetrics = ({ task, accounts, now, onSave, onReload, onLoadAc
             type="button"
             className="link-button project-metric-add"
             data-testid="project-metric-add"
-            disabled={saving}
+            disabled={locked}
             onClick={openAdd}
           >
             <Plus size={14} aria-hidden="true" />
@@ -309,7 +329,7 @@ export const ProjectMetrics = ({ task, accounts, now, onSave, onReload, onLoadAc
             ) : formDraft.kind === "x_followers" ? (
               xAccounts.length === 0 ? (
                 <div className="project-metric-no-account" data-testid="metric-source-no-account">
-                  还没有已接口授权的 X 账号{" "}
+                  还没有通过接口授权的 X 账号{" "}
                   <button
                     type="button"
                     className="link-button"
@@ -358,7 +378,6 @@ export const ProjectMetrics = ({ task, accounts, now, onSave, onReload, onLoadAc
                   <input
                     data-testid="metric-source-label"
                     disabled={saving}
-                    maxLength={40}
                     placeholder="如：粉丝数、互动率"
                     value={formDraft.label}
                     onChange={(event) => updateDraft({ ...formDraft, label: event.target.value })}
@@ -372,7 +391,7 @@ export const ProjectMetrics = ({ task, accounts, now, onSave, onReload, onLoadAc
                 type="submit"
                 className="primary-button"
                 data-testid="metric-source-save"
-                disabled={saving || missingAccount}
+                disabled={locked || missingAccount}
               >
                 {mode.kind === "add" ? "添加" : "保存"}
               </button>
@@ -393,15 +412,12 @@ export const ProjectMetrics = ({ task, accounts, now, onSave, onReload, onLoadAc
             )}
           </form>
         )}
-        {refresh === "fresh" ? null : (
+        {unsynced === null ? null : (
           <p className="project-metric-error" role="alert" data-testid="project-metrics-refresh-failed">
-            指标已存上，刷新没成功。{" "}
-            <button
-              type="button"
-              className="ghost-button"
-              disabled={refresh === "reading"}
-              onClick={() => void reread()}
-            >
+            {unsynced === "saved"
+              ? "指标已存上，刷新没成功，重新读取后再修改。"
+              : "没确认是否存上，请先重新读取最新指标。"}{" "}
+            <button type="button" className="ghost-button" disabled={reading} onClick={() => void reread()}>
               重新读取
             </button>
           </p>
