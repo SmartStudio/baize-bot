@@ -58,8 +58,30 @@
 
 .routine-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-4);
   align-items: center;
+}
+
+.routines-page .routine-row-actions {
+  flex-wrap: wrap;
+}
+
+.routine-trial-feedback {
+  display: flex;
+  order: 1;
+  flex: 0 0 100%;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: baseline;
+  justify-content: flex-end;
+  color: var(--fg-2);
+  font: var(--type-caption);
+  overflow-wrap: anywhere;
+}
+
+.routine-trial-feedback[hidden] {
+  display: none;
 }
 
 .routine-actions b {
@@ -241,8 +263,13 @@
 }
 
 .run-row > small {
+  min-width: 0;
   color: var(--fg-3);
   font: var(--type-caption);
+}
+
+.run-row > .link-button {
+  flex: none;
 }
 
 .run-row[data-status="failed"] > small {
@@ -308,6 +335,35 @@
   margin-left: auto;
   border-radius: var(--radius-full);
   background: var(--warning);
+}
+
+.routine-offer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-5) var(--space-6);
+}
+
+.routine-offer .card-title {
+  color: var(--fg-1);
+}
+
+.routine-offer .approval-actions {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.routine-offer.is-folded {
+  flex-flow: row wrap;
+  align-items: center;
+  padding: var(--space-4) var(--space-6);
+  color: var(--fg-2);
+  font: var(--type-ui);
+}
+
+.routine-offer.is-muted {
+  border-color: var(--border-1);
+  color: var(--fg-4);
 }
 
 /* 确认卡的名字、指令可以是一长串不带空格的字，得在卡里折行，不能顶出卡去。 */

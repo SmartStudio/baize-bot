@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { ChevronLeft, Clock, Copy, Globe, Pause, Pencil, Play, Plus, ShieldCheck, X } from "lucide-react";
 import { BotId, OnFailure, type Bot, type Routine, type RoutineId, type TriggerInput } from "@baize/shared";
+import { RequestFailed } from "../api/client.js";
 import { BotAvatar } from "../components/BotAvatar.js";
 import { useFailureToast } from "../components/Toasts.js";
 import { useApp } from "../state/app.js";
@@ -59,10 +60,122 @@ const RUN_STATUS_TEXT: Record<RoutineRun["status"], string> = {
   stopped: "停下等你",
 };
 
+const waitingForApproval = (run: RoutineRun): boolean =>
+  (run.status === "stopped" || run.status === "running") &&
+  (run.note.startsWith("1 条等你点头") || run.note.startsWith("等你点头，下次照常跑"));
+
 const runText = (run: RoutineRun): string => {
   const status = RUN_STATUS_TEXT[run.status];
-  if ((run.status === "stopped" || run.status === "failed") && run.note.length > 0) return run.note;
+  if ((run.status === "stopped" || run.status === "failed" || waitingForApproval(run)) && run.note.length > 0)
+    return run.note;
   return run.note.length === 0 ? status : `${status} · ${run.note}`;
+};
+
+const schedulePrefix = ({ state, triggers, runs }: Routine): string => {
+  if (state !== "on" || triggers.length === 0 || runs[0]?.status === "running") return "";
+  if (triggers.every((trigger) => trigger.kind === "webhook")) return "等待触发：";
+  return runs.length === 0 ? "首次定时：" : "等待下次：";
+};
+
+const RunConversation = ({ to }: { to: string }) => (
+  <Link className="link-button" to={to}>
+    查看会话
+  </Link>
+);
+
+type Trial =
+  | { kind: "idle" }
+  | { kind: "submitting" }
+  | { kind: "submitted"; startedAt: string | null }
+  | { kind: "multiple"; runs: RoutineRun[] }
+  | { kind: "failed"; message: string };
+
+const trialText = (trial: Trial, run: RoutineRun | undefined): string => {
+  if (trial.kind === "idle") return "";
+  if (trial.kind === "submitting") return "正在发起试跑…";
+  if (trial.kind === "failed") return trial.message;
+  if (trial.kind === "multiple") return `试跑已提交，同时新增 ${trial.runs.length} 条运行记录`;
+  if (run === undefined) return "试跑已提交，等待确认运行记录";
+  if (waitingForApproval(run)) return `试跑等待处理 · ${run.note}`;
+  if (run.status === "failed" && run.note.length > 0) return `试跑失败 · ${run.note}`;
+  if (run.status === "stopped" && run.note.length > 0) return `试跑已停止 · ${run.note}`;
+  return `试跑${runText(run)}`;
+};
+
+const TRIAL_FAILURE = "没开始试跑，再试一次";
+
+const RoutineTrial = ({
+  routine,
+  detail,
+  resultPath,
+}: {
+  routine: Routine;
+  detail?: boolean;
+  resultPath: string | null;
+}) => {
+  const { actions } = useApp();
+  const failed = useFailureToast();
+  const [trial, setTrial] = useState<Trial>({ kind: "idle" });
+  const latest = routine.runs[0];
+  const run =
+    trial.kind === "submitted" ? routine.runs.find(({ startedAt }) => startedAt === trial.startedAt) : undefined;
+  const concurrentRuns =
+    trial.kind === "multiple"
+      ? routine.runs.filter(({ startedAt }) => trial.runs.some((run) => run.startedAt === startedAt))
+      : [];
+  const busy = trial.kind === "submitting" || latest?.status === "running";
+  const feedback =
+    detail && trial.kind === "idle" && latest?.status === "running" ? runText(latest) : trialText(trial, run);
+
+  const start = async () => {
+    const previous = new Set(routine.runs.map(({ startedAt }) => startedAt));
+    setTrial({ kind: "submitting" });
+    try {
+      const updated = await actions.runRoutine(routine.id);
+      const added = updated?.runs.filter(({ startedAt }) => !previous.has(startedAt)) ?? [];
+      setTrial(
+        added.length > 1
+          ? { kind: "multiple", runs: added }
+          : { kind: "submitted", startedAt: added[0]?.startedAt ?? null },
+      );
+    } catch (cause) {
+      const reason = cause instanceof RequestFailed ? cause.reason : null;
+      setTrial({ kind: "failed", message: reason === null ? TRIAL_FAILURE : `没开始试跑：${reason}` });
+      failed(TRIAL_FAILURE)(cause);
+    }
+  };
+
+  return (
+    <>
+      <button
+        type="button"
+        className="ghost-button"
+        data-testid={detail ? "routine-run-now" : "routine-run"}
+        disabled={busy}
+        onClick={() => void start()}
+      >
+        <Play size={14} aria-hidden="true" />
+        {detail ? "试跑一次" : busy ? "试跑中…" : "试跑"}
+      </button>
+      <div className="routine-trial-feedback" hidden={feedback === ""}>
+        <span role="status" aria-live={trial.kind === "failed" ? "off" : "polite"} data-testid="routine-trial-feedback">
+          {feedback}
+        </span>
+        {trial.kind === "multiple" ? (
+          <details>
+            <summary className="link-button">查看新增记录</summary>
+            <RunList
+              runs={concurrentRuns.length === trial.runs.length ? concurrentRuns : trial.runs}
+              resultPath={resultPath}
+            />
+          </details>
+        ) : null}
+        {detail && resultPath !== null && run !== undefined && waitingForApproval(run) ? (
+          <RunConversation to={resultPath} />
+        ) : null}
+      </div>
+    </>
+  );
 };
 
 const hookUrlOf = (token: string) => `${window.location.origin}/api/hooks/${token}`;
@@ -251,7 +364,7 @@ const Crumb = ({ count, current, onBack }: { count: number; current: string; onB
   </div>
 );
 
-const RunList = ({ runs }: { runs: RoutineRun[] }) => {
+const RunList = ({ runs, resultPath }: { runs: RoutineRun[]; resultPath: string | null }) => {
   const now = new Date();
   return (
     <div className="field">
@@ -265,6 +378,7 @@ const RunList = ({ runs }: { runs: RoutineRun[] }) => {
               <i className="run-dot" aria-hidden="true" />
               <span>{stampOf(run.startedAt, now)}</span>
               <small>{runText(run)}</small>
+              {resultPath !== null && waitingForApproval(run) ? <RunConversation to={resultPath} /> : null}
             </li>
           ))}
         </ul>
@@ -288,28 +402,16 @@ const RoutineRow = ({
   onOpen,
   onEdit,
   onSwitch,
-  onResult,
+  resultPath,
 }: {
   routine: Routine;
   bot: Bot;
   onOpen: () => void;
   onEdit: () => void;
   onSwitch: (state: SwitchTo) => void;
-  onResult: (() => void) | null;
+  resultPath: string | null;
 }) => {
-  const { actions } = useApp();
-  const failed = useFailureToast();
   const last = routine.runs[0];
-  // 回包前那一下运行记录还没多出来，靠本地这一笔挡住连点。
-  const [starting, setStarting] = useState(false);
-  const running = starting || last?.status === "running";
-  const trial = () => {
-    setStarting(true);
-    void actions
-      .runRoutine(routine.id)
-      .catch(failed("没开始试跑，再试一次"))
-      .finally(() => setStarting(false));
-  };
   return (
     <div
       className="routine-row"
@@ -318,8 +420,9 @@ const RoutineRow = ({
       data-bot-name={bot.name}
       data-state={routine.state}
     >
-      <span className="when-col" data-testid="routine-row-note">
-        {describeTriggers(routine.triggers)}
+      <span className="when-col">
+        {schedulePrefix(routine)}
+        <span data-testid="routine-row-note">{describeTriggers(routine.triggers)}</span>
       </span>
       <div className="routine-row-body">
         <span className="routine-row-title">
@@ -341,20 +444,19 @@ const RoutineRow = ({
           <span data-testid="routine-run-count">
             {routine.runs.length === 0 ? "还没跑过" : `跑过 ${routine.runs.length} 次`}
           </span>
-          {last === undefined || running || onResult === null ? null : (
-            <button type="button" className="link-button" data-testid="routine-result" onClick={onResult}>
-              看结果
-            </button>
+          {last === undefined ||
+          (last.status === "running" && !waitingForApproval(last)) ||
+          resultPath === null ? null : (
+            <Link to={resultPath} className="link-button" data-testid="routine-result">
+              {waitingForApproval(last) ? "查看会话" : "看结果"}
+            </Link>
           )}
         </span>
       </div>
       <div className="routine-row-actions">
         {routine.state === "on" ? (
           <>
-            <button type="button" className="ghost-button" data-testid="routine-run" disabled={running} onClick={trial}>
-              <Play size={14} aria-hidden="true" />
-              {running ? "试跑中…" : "试跑"}
-            </button>
+            <RoutineTrial routine={routine} resultPath={resultPath} />
             <button
               type="button"
               className="ghost-button"
@@ -427,12 +529,12 @@ export const RoutinesPage = () => {
       navigate(pathOf({ kind: "group", groupId: assistantGroupId }), { state: prefillState(text) });
   };
   // 例行跑出来的话在它发进的那个群里：挂了项目的是项目群，不挂的是这个 Bot 的单 Bot 群。
-  const resultOf = (routine: Routine) => {
+  const resultPathOf = (routine: Routine) => {
     const groupId =
       routine.groupId ??
       ready.conversations.find((c) => c.kind === "solo" && c.botId === routine.botId)?.groupId ??
       null;
-    return groupId === null ? null : () => navigate(pathOf({ kind: "group", groupId }));
+    return groupId === null ? null : pathOf({ kind: "group", groupId });
   };
   const toList = () => {
     setDeleteRoutineId(null);
@@ -472,6 +574,8 @@ export const RoutinesPage = () => {
   if (editing !== null) {
     const { routine } = editing;
     const executors = executorsOf(routine, ready.bots, ready.conversations);
+    const resultPath = resultPathOf(routine);
+    const schedule = schedulePrefix(routine);
     return (
       <main className="page routines-page" data-testid="routines-page">
         <div className="routines" data-testid="routine-editor">
@@ -482,12 +586,18 @@ export const RoutinesPage = () => {
               type="button"
               role="switch"
               aria-checked={routine.state === "on"}
-              aria-label="在跑"
+              aria-label="自动运行"
               className={`switch${routine.state === "on" ? " is-on" : ""}`}
               data-testid="routine-enabled-switch"
               onClick={() => switchRoutine(routine, routine.state === "on" ? "paused" : "on")}
             />
             <b>{ROUTINE_STATE[routine.state].label}</b>
+            {schedule === "" ? null : (
+              <span className="routine-row-meta">
+                {schedule}
+                {describeTriggers(routine.triggers)}
+              </span>
+            )}
             <span className="routine-row-meta">
               <BotAvatar shape={editing.bot.shape} hue={editing.bot.hue} size="xs" />
               {executors.length > 1 ? (
@@ -540,21 +650,13 @@ export const RoutinesPage = () => {
                 删除
               </button>
             )}
-            <button
-              type="button"
-              className="ghost-button"
-              data-testid="routine-run-now"
-              onClick={() => void actions.runRoutine(routine.id).catch(failed("没开始试跑，再试一次"))}
-            >
-              <Play size={14} aria-hidden="true" />
-              试跑一次
-            </button>
+            <RoutineTrial key={routine.id} routine={routine} detail resultPath={resultPath} />
           </div>
           <RoutineFields
             value={formOf(routine)}
             onPatch={(patch) => void actions.updateRoutine(routine.id, patch).catch(failed("改动没存上，再试一次"))}
           />
-          <RunList runs={routine.runs} />
+          <RunList runs={routine.runs} resultPath={resultPath} />
         </div>
       </main>
     );
@@ -629,7 +731,7 @@ export const RoutinesPage = () => {
                   onOpen={() => setView({ kind: "editing", routineId: routine.id })}
                   onEdit={() => talk(editPrefill(routine.name))}
                   onSwitch={(to) => switchRoutine(routine, to)}
-                  onResult={resultOf(routine)}
+                  resultPath={resultPathOf(routine)}
                 />
               );
             })}
