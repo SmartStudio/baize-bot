@@ -467,17 +467,44 @@ describe("M9 例行任务的共享形状", () => {
   it("IANA 时区校验与例行任务默认时区", () => {
     expect(DEFAULT_TIMEZONE).toBe("Asia/Shanghai");
 
-    for (const tz of ["Asia/Shanghai", "UTC", "Etc/UTC", "America/New_York", "Europe/London", "Asia/Tokyo"]) {
+    for (const tz of [
+      "Asia/Shanghai",
+      "UTC",
+      "Etc/UTC",
+      "US/Eastern",
+      "America/New_York",
+      "Europe/London",
+      "Asia/Tokyo",
+    ]) {
       expect(isValidTimeZone(tz), tz).toBe(true);
       expect(TimeZone.safeParse(tz).success, tz).toBe(true);
     }
 
-    for (const bad of ["", "   ", "Not/A_Zone", "Mars/Olympus", "UTC+8", "GMT+8", " Asia/Shanghai", "Asia/Shanghai "]) {
+    for (const bad of [
+      "",
+      "   ",
+      "Not/A_Zone",
+      "Mars/Olympus",
+      "+05:30",
+      "-08:00",
+      "+00:00",
+      "-00:00",
+      "+08",
+      "+0800",
+      "UTC+8",
+      "GMT+8",
+      "GMT+05:30",
+      " Asia/Shanghai",
+      "Asia/Shanghai ",
+    ]) {
       expect(isValidTimeZone(bad), JSON.stringify(bad)).toBe(false);
       expect(TimeZone.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
     }
 
     expect(resolveTimeZone("America/New_York")).toBe("America/New_York");
+    expect(resolveTimeZone("US/Eastern")).toBe("US/Eastern");
+    expect(resolveTimeZone("+05:30")).toBe("Asia/Shanghai");
+    expect(resolveTimeZone("-08:00")).toBe("Asia/Shanghai");
     expect(resolveTimeZone(undefined)).toBe("Asia/Shanghai");
     expect(resolveTimeZone(null)).toBe("Asia/Shanghai");
     expect(resolveTimeZone("")).toBe("Asia/Shanghai");
@@ -486,11 +513,13 @@ describe("M9 例行任务的共享形状", () => {
     expect(CreateRoutineRequest.parse(routine).timezone).toBe("Asia/Shanghai");
     expect(CreateRoutineRequest.parse({ ...routine, timezone: "America/New_York" }).timezone).toBe("America/New_York");
     expect(CreateRoutineRequest.safeParse({ ...routine, timezone: "Not/A_Zone" }).success).toBe(false);
+    expect(CreateRoutineRequest.safeParse({ ...routine, timezone: "+05:30" }).success).toBe(false);
     expect(CreateRoutineRequest.safeParse({ ...routine, timezone: "" }).success).toBe(false);
 
     expect(UpdateRoutineRequest.parse({ name: "新名" }).timezone).toBeUndefined();
     expect(UpdateRoutineRequest.parse({ timezone: "UTC" }).timezone).toBe("UTC");
     expect(UpdateRoutineRequest.safeParse({ timezone: "Not/A_Zone" }).success).toBe(false);
+    expect(UpdateRoutineRequest.safeParse({ timezone: "-08:00" }).success).toBe(false);
 
     const legacyRoutine = {
       id: "rtn_1",
@@ -514,6 +543,7 @@ describe("M9 例行任务的共享形状", () => {
     expect(DecideRoutineOfferRequest.safeParse({ decision: "dismiss" }).success).toBe(true);
     expect(DecideRoutineOfferRequest.safeParse({ decision: "add", timezone: "America/New_York" }).success).toBe(true);
     expect(DecideRoutineOfferRequest.safeParse({ decision: "add", timezone: "Not/A_Zone" }).success).toBe(false);
+    expect(DecideRoutineOfferRequest.safeParse({ decision: "add", timezone: "+05:30" }).success).toBe(false);
   });
 });
 

@@ -3160,7 +3160,7 @@ describe("例行任务时区", () => {
     `;
     expect(stored[0]?.timezone).toBe("America/New_York");
 
-    for (const bad of ["Invalid/Zone", ""]) {
+    for (const bad of ["Invalid/Zone", "", "+05:30", "-08:00"]) {
       const rejected = await owner.client.post(`/api/bots/${owner.botId}/routines`, {
         name: "非法时区",
         instruction: "汇总",
@@ -3179,8 +3179,10 @@ describe("例行任务时区", () => {
     `;
     expect(afterPatch[0]?.timezone).toBe("UTC");
 
-    const badPatch = await owner.client.patch(`/api/routines/${nyRoutine.id}`, { timezone: "Invalid/Zone" });
-    expect(badPatch.status).toBe(400);
+    for (const bad of ["Invalid/Zone", "+05:30"]) {
+      const badPatch = await owner.client.patch(`/api/routines/${nyRoutine.id}`, { timezone: bad });
+      expect(badPatch.status, `修改非法时区 ${JSON.stringify(bad)}`).toBe(400);
+    }
     const unchanged = await database.sql<{ timezone: string }[]>`
       SELECT timezone FROM routines WHERE id = ${nyRoutine.id}
     `;
