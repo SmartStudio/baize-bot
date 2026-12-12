@@ -1,8 +1,8 @@
 import type { RoutineState } from "@baize/shared";
 
 export const ROUTINE_STATE: Record<RoutineState, { label: string; badge: string }> = {
-  on: { label: "在跑", badge: "badge-accepted" },
-  paused: { label: "暂停了", badge: "badge-await-bot" },
+  on: { label: "已启用", badge: "badge-accepted" },
+  paused: { label: "已暂停", badge: "badge-await-bot" },
   auto_paused: { label: "自己停了", badge: "badge-warning" },
 };
 

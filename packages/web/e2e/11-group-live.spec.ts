@@ -75,7 +75,7 @@ test("Bot 定向气泡在署名旁标收件人，用户和普通 Bot 消息不�
   await page.screenshot({ path: `${SHOT}/comm-mentions.png` });
 });
 
-test("群头成员和侧栏经手人随 task_updated 同步变化，单 Bot 不显示成员行", async ({ page, request }) => {
+test("群头负责人和侧栏经手人随 task_updated 同步变化，单 Bot 不显示成员行", async ({ page, request }) => {
   await login(page);
   await openBot(page, "小服");
   await expect(page.getByTestId("chat-members")).toHaveCount(0);
@@ -91,15 +91,15 @@ test("群头成员和侧栏经手人随 task_updated 同步变化，单 Bot 不�
   const handler = teamItem(page).getByTestId("group-handler");
   await expect(handler).toHaveText("待派活");
   await handoffFromService(page, request);
-  await expect(members.filter({ hasText: "经手" })).toContainText("小服经手");
+  await expect(page.getByTestId("task-current")).toHaveText("负责人 小服");
   await expect(handler).toHaveText("小服 经手");
   expect((await request.post("/api/test/handoff/accept")).status()).toBe(204);
-  await expect(members.filter({ hasText: "经手" })).toContainText("小采经手");
+  await expect(page.getByTestId("task-current")).toHaveText("负责人 小采");
   await expect(handler).toHaveText("小采 经手");
   await page.screenshot({ path: `${SHOT}/comm-handler.png` });
   await page.reload();
   await openTeamGroup(page, TEAM_TITLE);
-  await expect(members.filter({ hasText: "经手" })).toContainText("小采经手");
+  await expect(page.getByTestId("task-current")).toHaveText("负责人 小采");
   await expect(handler).toHaveText("小采 经手");
 });
 
@@ -143,10 +143,10 @@ test("首席和群回合由 WebSocket 推送更新，结束后恢复群头和侧
   await expect(handler).toHaveText("小销正在说");
 
   await handoffFromService(page, request);
-  await expect(page.getByTestId("task-current"), "回合进行中任务卡仍更新经手人").toHaveText("当前 小服");
+  await expect(page.getByTestId("task-current"), "回合进行中群头仍更新负责人").toHaveText("负责人 小服");
   await expect(handler, "轮流说提示优先于经手人").toHaveText("小销正在说");
   expect((await request.post("/api/test/handoff/accept")).status(), "小采确认交接").toBe(204);
-  await expect(page.getByTestId("task-current")).toHaveText("当前 小采");
+  await expect(page.getByTestId("task-current")).toHaveText("负责人 小采");
   await expect(handler, "经手人变更后仍优先显示当前发言人").toHaveText("小销正在说");
   await expect(page.getByTestId("handoff-card")).toHaveAttribute("data-status", "accepted");
   await expect(page.getByTestId("message-list").getByTestId("cost-card"), "群回合也不露单轮花费").toHaveCount(0);

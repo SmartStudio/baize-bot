@@ -21,7 +21,7 @@ test("现有群的任务卡不再显示 T 编号", async ({ page }) => {
   await expect(page.getByTestId("task-number"), "任务卡不再露出系统编号").toHaveCount(0);
   await expect(page.getByTestId("task-card")).not.toContainText(/T-\d{4}/);
   await expect(page.getByTestId("task-progress"), "预置清单保留").toHaveText("清单 0 / 5");
-  await expect(page.getByTestId("task-current")).toHaveText("当前 还没人接手");
+  await expect(page.getByTestId("task-current")).toHaveText("负责人 还没人接手");
   await page.screenshot({ path: `${SHOT}/08.png` });
 });
 
@@ -29,7 +29,7 @@ test("群里 @ 一个 Bot，只有它回话，清单第一项跟着勾上", asyn
   await login(page);
   await openTeamGroup(page, TEAM_TITLE);
   await expect(page.getByTestId("task-progress")).toHaveText("清单 0 / 5");
-  await expect(page.getByTestId("task-current"), "建好还没人接手").toHaveText("当前 还没人接手");
+  await expect(page.getByTestId("task-current"), "建好还没人接手").toHaveText("负责人 还没人接手");
 
   const input = page.getByTestId("composer-input");
   await input.fill("@小");
@@ -54,7 +54,7 @@ test("群里 @ 一个 Bot，只有它回话，清单第一项跟着勾上", asyn
     0,
   );
 
-  await expect(page.getByTestId("task-current"), "被 @ 就是接手").toHaveText("当前 小销");
+  await expect(page.getByTestId("task-current"), "被 @ 就是接手").toHaveText("负责人 小销");
   await expect(page.getByTestId("checklist-item").first(), "接手的 Bot 干完一步就勾掉一项").toBeChecked();
   await expect(page.getByTestId("task-progress")).toHaveText("清单 1 / 5");
   await page.screenshot({ path: `${SHOT}/05.png` });
@@ -63,7 +63,7 @@ test("群里 @ 一个 Bot，只有它回话，清单第一项跟着勾上", asyn
 test("群里没 @、也没人经手时，三个 Bot 轮流答，不回「没人接」", async ({ page }) => {
   await login(page);
   await openTeamGroup(page, TEAM_TITLE);
-  await expect(page.getByTestId("task-current")).toHaveText("当前 还没人接手");
+  await expect(page.getByTestId("task-current")).toHaveText("负责人 还没人接手");
   await page.getByTestId("composer-input").fill("大家看一下 X3 的交期");
   await page.getByTestId("composer-send").click();
 
@@ -131,7 +131,7 @@ test("小服干完活发一张交接报文卡，侧栏记一笔「等 Bot 确认
     "第 2 项 · 出 200 台 X3 的报价单",
   );
 
-  await expect(page.getByTestId("task-current"), "还没确认，任务卡上仍是小服").toHaveText("当前 小服");
+  await expect(page.getByTestId("task-current"), "还没确认，群头负责人仍是小服").toHaveText("负责人 小服");
   const sidebarItem = teamItem(page);
   const handoffBadge = sidebarItem.getByTestId("bot-handoff");
   await expect(handoffBadge, "一条没确认的交接在侧栏就是「等 Bot 确认 1」").toHaveText("等 Bot 确认 1");
@@ -161,7 +161,7 @@ test("小服干完活发一张交接报文卡，侧栏记一笔「等 Bot 确认
   await page.screenshot({ path: `${SHOT}/5c.png` });
 });
 
-test("小采确认之后卡片变已接手、角标归零、任务卡当前经手换成小采", async ({ page, request }) => {
+test("小采确认之后卡片变已接手、角标归零、群头负责人换成小采", async ({ page, request }) => {
   await login(page);
   const card = await handoffFromService(page, request);
 
@@ -170,7 +170,7 @@ test("小采确认之后卡片变已接手、角标归零、任务卡当前经�
   await expect(card, "小采确认后状态从服务端推回来").toHaveAttribute("data-status", "accepted");
   await expect(card.getByTestId("handoff-status"), "接手了就写上时刻").toContainText("已接手 · ");
   await expect(teamItem(page).getByTestId("bot-handoff"), "没有在等确认的交接了，角标整个不渲染").toHaveCount(0);
-  await expect(page.getByTestId("task-current"), "接手就是换经手人").toHaveText("当前 小采");
+  await expect(page.getByTestId("task-current"), "接手就是换经手人").toHaveText("负责人 小采");
 
   await page.getByTestId("task-open").click();
   const handled = page.getByTestId("task-panel").getByTestId("task-handled").locator("li");
@@ -183,7 +183,7 @@ test("小采确认之后卡片变已接手、角标归零、任务卡当前经�
   await page.reload();
   await openTeamGroup(page, TEAM_TITLE);
   await expect(page.getByTestId("handoff-card"), "刷新后交接卡还带着已接手").toHaveAttribute("data-status", "accepted");
-  await expect(page.getByTestId("task-current"), "换过的经手人也存住了").toHaveText("当前 小采");
+  await expect(page.getByTestId("task-current"), "换过的经手人也存住了").toHaveText("负责人 小采");
 });
 
 test("交接是 Bot 等 Bot：不占「等你点头」那个角标，也不弹通知", async ({ page, request }) => {

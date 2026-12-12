@@ -633,11 +633,6 @@ export const MainWindow = () => {
             setOverlay("none");
             openGroupPage(assistantGroupId);
           }}
-          onCreateTable={async (requestId) => {
-            const created = await actions.createPokerTable(requestId);
-            setOverlay("none");
-            openProjectPage(created);
-          }}
           onClose={() => setOverlay("none")}
         />
       ) : null}

@@ -353,16 +353,33 @@ const seedFull = (): void => {
   putPending(reply, at(-85));
   appendMessage(reply.groupId, { kind: "draft", draftId: reply.id });
 
-  putPending(
-    approvalOf({
-      id: "apr_today_publish",
-      groupId: "grp_today",
-      botId: "bot_sales",
-      runId: "run_today_publish",
-      text: "发送 Globex X3 报价确认邮件",
-    }),
-    at(-100),
-  );
+  const emailApproval = Approval.parse({
+    id: "apr_today_publish",
+    groupId: "grp_buy",
+    botId: "bot_buy",
+    runId: "run_today_publish",
+    action: "message_person",
+    status: "pending",
+    decidedAt: null,
+    deadlineAt: null,
+    grantId: null,
+    target: { kind: "domain", domain: "globex.example" },
+    view: {
+      kind: "mcp",
+      server: "邮件",
+      tool: "send_email",
+      params: [
+        { key: "收发账号", value: { 收件人: "lisa@globex.example", 发件账号: "sales@baize.example" } },
+        { key: "主题", value: "Globex X3 报价确认邮件" },
+        {
+          key: "正文",
+          value: "Lisa，你好！200 台 X3 的报价为每台 ¥480，合计 ¥96,000。请确认报价和首批交付时间。",
+        },
+      ],
+    },
+  });
+  putPending(emailApproval, at(-100));
+  appendMessage(emailApproval.groupId, { kind: "approval", approvalId: emailApproval.id });
 
   const runningDraft = draftOf({
     id: "draft_today_digest",
@@ -546,7 +563,9 @@ const removeTodayData = (): void => {
       groupId,
       list.filter(
         ({ body }) =>
-          !(body.kind === "draft" && seeded(body.draftId)) && !(body.kind === "plan" && seeded(body.planId)),
+          !(body.kind === "draft" && seeded(body.draftId)) &&
+          !(body.kind === "plan" && seeded(body.planId)) &&
+          !(body.kind === "approval" && seeded(body.approvalId)),
       ),
     );
   }

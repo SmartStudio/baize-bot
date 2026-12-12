@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, Lock } from "lucide-react";
 import {
+  OAuthPlatform,
   type Account,
   type AccountId,
   type AccountTier,
@@ -10,6 +11,7 @@ import {
   type GrantId,
   type GroupId,
 } from "@baize/shared";
+import { oauthStartUrl } from "../api/client.js";
 import { useApp, type RemotePairing } from "../state/app.js";
 import { openTerminal } from "../state/live.js";
 import type { LoginFlow } from "../state/types.js";
@@ -61,15 +63,6 @@ const LoginAction = ({ account, where, login }: { account: Account; where: strin
   const opening = flow?.status === "opening";
   return (
     <div className="account-login-action" data-testid="account-login-action">
-      {note === null ? null : (
-        <small
-          className={note.alert ? "account-login-note is-alert" : "account-login-note"}
-          data-testid="login-card-note"
-          role={note.alert ? "alert" : undefined}
-        >
-          {note.text}
-        </small>
-      )}
       <button
         type="button"
         className="primary-button"
@@ -79,6 +72,15 @@ const LoginAction = ({ account, where, login }: { account: Account; where: strin
       >
         {opening ? "等你登录…" : "打开登录窗口"}
       </button>
+      {note === null ? null : (
+        <small
+          className={note.alert ? "account-login-note is-alert" : "account-login-note"}
+          data-testid="login-card-note"
+          role={note.alert ? "alert" : undefined}
+        >
+          {note.text}
+        </small>
+      )}
     </div>
   );
 };
@@ -106,49 +108,61 @@ const AccountRow = ({
       );
   };
   const handle = account.handle ?? "未登录";
+  const name = `${PLATFORM[account.platform]} · ${handle}`;
+  const oauth = OAuthPlatform.safeParse(account.platform);
   return (
     <div className="account-row" data-testid="account-row" data-tier={account.tier} data-login={account.login}>
-      <button
-        type="button"
-        className="row-card account-row-head"
-        data-testid="account-tier-toggle"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-      >
-        <span>
-          <b>
-            {PLATFORM[account.platform]} · {handle}
-          </b>
-          <small data-testid="account-where">
-            在{computer === undefined ? "未同步的电脑" : computerName(computer)}
-          </small>
-          <small className="account-via" data-testid="account-via" data-via={account.via}>
-            连接方式：{VIA_TEXT[account.via]}
-          </small>
-          <small className="account-login" data-testid="account-login">
-            {LOGIN_TEXT[account.login]}
-            {account.login === "expired" ? ` · ${timeText(account.loginChangedAt)}` : ""}
-          </small>
+      <div className="row-card account-row-head">
+        <div className="account-identity">
+          <div className="account-name">
+            <b>{name}</b>
+            <small className="account-login" data-testid="account-login">
+              {LOGIN_TEXT[account.login]}
+            </small>
+            {account.login === "valid" ? null : account.via === "computer" ? (
+              <LoginAction
+                account={account}
+                where={computer === undefined ? "账号所在的电脑" : computerName(computer)}
+                login={login}
+              />
+            ) : account.missingScope === null && oauth.success ? (
+              <a className="ghost-button" href={oauthStartUrl(oauth.data)}>
+                重新连接
+              </a>
+            ) : null}
+          </div>
+          <ScopeReconnect account={account} />
+          <div className="account-connection-details">
+            <small data-testid="account-where">
+              在{computer === undefined ? "未同步的电脑" : computerName(computer)}
+            </small>
+            <small className="account-via" data-testid="account-via" data-via={account.via}>
+              连接方式：{VIA_TEXT[account.via]}
+            </small>
+            {account.login === "expired" ? <small>过期时间 {timeText(account.loginChangedAt)}</small> : null}
+          </div>
           {account.lastLoginFailure === null ? null : (
             <small className="account-login-failure" data-testid="account-login-failure">
               上次登录没成（{timeText(account.lastLoginFailure.at)}）：
               {LOGIN_FAILURE_TEXT[account.lastLoginFailure.reason]}
             </small>
           )}
-        </span>
-        <span className="account-tier" data-testid="account-tier">
-          {TIER[account.tier].title}
-        </span>
-        {open ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />}
-      </button>
-      {account.login !== "valid" && account.via === "computer" ? (
-        <LoginAction
-          account={account}
-          where={computer === undefined ? "账号所在的电脑" : computerName(computer)}
-          login={login}
-        />
-      ) : null}
-      <ScopeReconnect account={account} />
+        </div>
+        <button
+          type="button"
+          className="ghost-button account-permissions"
+          data-testid="account-tier-toggle"
+          aria-label={`操作权限：${name}，${TIER[account.tier].title}`}
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+        >
+          操作权限
+          <span className="account-tier" data-testid="account-tier">
+            {TIER[account.tier].title}
+          </span>
+          {open ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />}
+        </button>
+      </div>
       {open ? (
         <fieldset className="account-tiers" aria-label={`${handle} 的档位`} disabled={change.status === "busy"}>
           {TIERS.map((tier) => {

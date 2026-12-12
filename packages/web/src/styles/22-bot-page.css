@@ -3,8 +3,17 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
+  min-height: 0;
   padding: var(--space-6) var(--space-7);
   border-bottom: 1px solid var(--border-1);
+}
+
+.chat:has(> .bot-header > .bot-know) > .thread-shell {
+  flex: 1 0 min(14rem, 34dvh);
+}
+
+.bot-header > :not(.bot-know) {
+  flex-shrink: 0;
 }
 
 .bot-header-main {
@@ -88,8 +97,10 @@
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: var(--space-5);
-  max-height: 40vh;
+  height: min(28dvh, 12rem);
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
 }
 
 .bot-know h3 {
@@ -205,6 +216,32 @@
   min-width: 120px;
 }
 
+.bot-created-notice {
+  flex-wrap: wrap;
+}
+
+.bot-created-notice > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.bot-created-notice button {
+  flex-shrink: 0;
+}
+
+.page-head > .team-create {
+  display: flex;
+  flex: none;
+  flex-direction: column-reverse;
+  gap: var(--space-1);
+  align-items: center;
+}
+
+.team-create small {
+  color: var(--fg-3);
+  font: var(--type-caption);
+}
+
 /* 整张卡都能点进 Bot 页：「单聊」链接的点击区铺满卡片。 */
 .team-bot {
   position: relative;
@@ -250,4 +287,44 @@
 
 .bot-shape-option:active {
   transform: scale(0.96);
+}
+
+.share-summary {
+  margin: 0;
+  color: var(--fg-2);
+}
+
+.share-scope {
+  display: grid;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--border-1);
+  border-radius: var(--radius-md);
+  background: var(--bg-inset);
+}
+
+.share-scope :is(p, ul) {
+  margin: 0 0 0 var(--space-2);
+  color: var(--fg-2);
+  font: var(--type-ui);
+  overflow-wrap: anywhere;
+}
+
+.share-scope ul {
+  padding-inline-start: var(--space-5);
+}
+
+.share-scope .tool-bot-option {
+  min-height: var(--control-h-md);
+}
+
+.share-preference-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: center;
+  min-height: var(--control-h-md);
+  margin-inline-start: var(--space-2);
+  color: var(--fg-1);
+  font: var(--type-ui);
 }

@@ -122,26 +122,38 @@ test("数据与隐私页写明每类数据存在哪、留多久，删账号要�
   await page.getByTestId("settings-nav-privacy").click();
 
   const storage = page.getByTestId("privacy-storage");
-  await expect(storage).toContainText("~/Library/Application Support/白泽/bots");
+  const exportButton = page.getByTestId("privacy-export");
+  const deleteButton = page.getByTestId("privacy-delete");
+  await expect(exportButton).toBeInViewport();
+  await expect(deleteButton).toBeInViewport();
+  await expect(storage.getByRole("columnheader")).toHaveText(["资料类别", "存放位置", "保留期限", "如何清理"]);
+  const path = storage.getByText("~/Library/Application Support/白泽/bots", { exact: true });
+  await expect(path).toBeHidden();
+  await storage.getByText("技术细节与目录路径", { exact: true }).press("Enter");
+  await expect(path).toBeVisible();
+  await expect(storage.getByText("/home/node/.baize/bots", { exact: true })).toBeVisible();
   await expect(storage.getByTestId("privacy-storage-item").filter({ hasText: "对话和工作记录" })).toContainText(
     `超过 ${RETAIN_TEXT_LIMIT_BYTES / 1024} KB 的输出只留头尾各 ${KEPT_EDGE_BYTES / 1024} KB`,
   );
-  await expect(storage.getByTestId("privacy-storage-item").filter({ hasText: "网页登录" })).toContainText(
-    `${SESSION_TTL_MS / (24 * 60 * 60 * 1000)} 天过期，过期的每小时清一次。`,
+  const browserLogin = storage.getByRole("row").filter({ has: page.getByRole("rowheader", { name: "网页登录" }) });
+  await expect(browserLogin.getByRole("cell").nth(1)).toContainText(
+    `${SESSION_TTL_MS / (24 * 60 * 60 * 1000)} 天过期。`,
   );
-  await expect(storage.getByTestId("privacy-storage-item").locator("b")).toHaveText([
+  await expect(browserLogin.getByRole("cell").nth(2)).toContainText("过期的登录记录每小时清一次。");
+  await expect(storage.getByRole("rowheader")).toHaveText([
     "对话和工作记录",
     "会话文件",
     "记忆和偏好",
-    "skill",
+    "技能",
     "浏览器登录态",
     "图片、草稿和品牌手册",
     "用量和例行记录",
     "网页登录",
   ]);
   for (const item of await storage.getByTestId("privacy-storage-item").all()) {
-    await expect(item, "每一类都说存在哪").toContainText("存在：");
-    await expect(item, "每一类都说留多久").toContainText("留多久：");
+    const fields = item.getByRole("cell");
+    await expect(fields, "每类资料都有存放位置、保留期限和清理方式").toHaveCount(3);
+    for (const field of await fields.all()) await expect(field).not.toBeEmpty();
   }
   await expect(storage.getByTestId("privacy-storage-item").filter({ hasText: "会话文件" })).toContainText(
     "截图原图和完整输出都在",
@@ -151,7 +163,23 @@ test("数据与隐私页写明每类数据存在哪、留多久，删账号要�
   );
   const deletion = page.getByTestId("privacy-delete-note");
   await expect(deletion).toContainText("电脑上的数据目录和 App 存的连接凭据不会跟着删");
-  await expect(deletion, "凭据和设置不在 bots 下面，要删整个 userData").toContainText(
-    "删掉整个 ~/Library/Application Support/白泽 目录",
-  );
+  const appData = page.getByText("~/Library/Application Support/白泽", { exact: true });
+  await expect(appData).toBeHidden();
+  await page.getByText("如何清理 Mac 上的数据和凭据", { exact: true }).press("Enter");
+  await expect(appData, "凭据和设置不在 bots 下面，要删整个 App 数据目录").toBeVisible();
+
+  const download = page.waitForEvent("download");
+  await exportButton.click();
+  expect((await download).suggestedFilename()).toMatch(/\.json$/);
+  await deleteButton.click();
+  await page.getByTestId("privacy-delete-email").fill("someone@else.dev");
+  await expect(page.getByTestId("privacy-delete-confirm")).toBeDisabled();
+  await page.getByRole("button", { name: "取消", exact: true }).click();
+  await expect(deleteButton).toBeVisible();
+
+  await page.setViewportSize({ width: 375, height: 812 });
+  await browserLogin.scrollIntoViewIfNeeded();
+  await expect(browserLogin.getByRole("cell")).toHaveCount(3);
+  const table = storage.getByRole("table");
+  expect(await table.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 });

@@ -21,46 +21,60 @@ const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 const sweepHours = SESSION_SWEEP_INTERVAL_MS / HOUR_MS;
 
-const STORAGE: ReadonlyArray<{ readonly what: string; readonly where: string; readonly keep: string }> = [
+const STORAGE_COLUMNS = [
+  ["where", "存放位置"],
+  ["retention", "保留期限"],
+  ["cleanup", "如何清理"],
+] as const;
+
+const STORAGE: ReadonlyArray<{ name: string; where: string; retention: string; cleanup: string }> = [
   {
-    what: "对话和工作记录",
+    name: "对话和工作记录",
     where: `控制面数据库。工作记录上传前，截图换成一行占位，超过 ${RETAIN_TEXT_LIMIT_BYTES / KB} KB 的输出只留头尾各 ${KEPT_EDGE_BYTES / KB} KB。`,
-    keep: "不自动清理。删 Bot 时它自己那个群的对话和它的工作记录一起删；解散的群只是收起来，对话还在。",
+    retention: "不自动清理。",
+    cleanup: "删 Bot 时清除它自己那个群的对话和它的工作记录。群解散后，对话仍会保留。",
   },
   {
-    what: "会话文件",
-    where: "干活那台电脑的数据目录，每个 Bot 一个文件夹，sessions 里按群存原样的会话，截图原图和完整输出都在。",
-    keep: "不自动清理。删 Bot 时电脑在线，就把这个 Bot 的文件夹整个删掉。",
+    name: "会话文件",
+    where: "干活那台电脑上，每个 Bot 按群保存原样的会话，截图原图和完整输出都在。",
+    retention: "不自动清理。",
+    cleanup: "删 Bot 时，如果电脑在线，会删除该 Bot 的整个文件夹。",
   },
   {
-    what: "记忆和偏好",
+    name: "记忆和偏好",
     where: "控制面数据库，每个 Bot 一份，随配置发到电脑上。",
-    keep: "不自动清理。可以在 Bot 页一条条删，删 Bot 时一起删。",
+    retention: "不自动清理。",
+    cleanup: "可在 Bot 页逐条删除，删 Bot 时一起删。",
   },
   {
-    what: "skill",
-    where: "控制面数据库是正本，电脑上 Bot 文件夹的 skills 里有一份副本。",
-    keep: "不自动清理。删掉一个 skill 或删 Bot，电脑在线时副本跟着删。",
+    name: "技能",
+    where: "正本存于控制面数据库，Bot 所在电脑上保存副本。",
+    retention: "不自动清理。",
+    cleanup: "删除技能或 Bot 时，如果电脑在线，会一并删除副本。",
   },
   {
-    what: "浏览器登录态",
-    where: "电脑数据目录里的 chrome-profile，这台电脑上的 Bot 共用。",
-    keep: "不自动清理，删 Bot、删账号都不动它。",
+    name: "浏览器登录态",
+    where: "电脑的数据目录。这台电脑上的 Bot 共用。",
+    retention: "不自动清理。",
+    cleanup: "删除 Bot 或账号后，电脑上的浏览器登录态仍会保留。",
   },
   {
-    what: "图片、草稿和品牌手册",
-    where: "控制面数据库。起草用到的配图在 Bot 文件夹的 drafts 里也有一份，品牌手册写成 brand.md。",
-    keep: "不自动清理，删账号时数据库里的一起删。",
+    name: "图片、草稿和品牌手册",
+    where: "控制面数据库。起草用到的配图和品牌手册也会写到 Bot 文件夹。",
+    retention: "不自动清理。",
+    cleanup: "删除账号时清除数据库里的资料。电脑上的副本会保留。",
   },
   {
-    what: "用量和例行记录",
+    name: "用量和例行记录",
     where: "控制面数据库，每次派活记一笔。",
-    keep: `删 Bot、删群后用量照样留着当账，删账号才删。每个例行大约只留最近 ${MAX_ROUTINE_RUNS} 次运行记录，正在跑的那次和每个定时触发器最近到点的那次也留着，所以有时会多出几条。`,
+    retention: `用量保留至账号删除。每个例行大约只留最近 ${MAX_ROUTINE_RUNS} 次运行记录，正在跑的那次和每个定时触发器最近到点的那次也留着，所以有时会多出几条。`,
+    cleanup: "删除账号时清除用量。删除 Bot 或群后仍保留用量。例行记录按保留期限自动清理。",
   },
   {
-    what: "网页登录",
+    name: "网页登录",
     where: "控制面数据库。",
-    keep: `${SESSION_TTL_MS / DAY_MS} 天过期，过期的${sweepHours === 1 ? "每小时" : `每 ${sweepHours} 小时`}清一次。`,
+    retention: `${SESSION_TTL_MS / DAY_MS} 天过期。`,
+    cleanup: `过期的登录记录${sweepHours === 1 ? "每小时" : `每 ${sweepHours} 小时`}清一次。`,
   },
 ];
 
@@ -83,7 +97,6 @@ export const PrivacyPage = ({ user }: { user: User }) => {
 
   return (
     <div className="privacy-page" data-testid="privacy-page">
-      <p className="tools-intro">你的东西，你能拿走，也能让它全忘掉。</p>
       <div className="row-card">
         <span>
           <b>导出全部数据</b>
@@ -97,33 +110,22 @@ export const PrivacyPage = ({ user }: { user: User }) => {
         </a>
       </div>
 
-      <section className="privacy-storage" data-testid="privacy-storage">
-        <p className="group-label">存在哪、留多久</p>
-        <p className="tools-intro">
-          东西放在两处：控制面数据库，和干活那台电脑上的数据目录。Mac 上的白泽 App 在 ~/Library/Application
-          Support/白泽/bots，远程电脑在 /home/node/.baize/bots。
-        </p>
-        {STORAGE.map((item) => (
-          <div className="row-card" key={item.what} data-testid="privacy-storage-item">
-            <span>
-              <b>{item.what}</b>
-              <small>存在：{item.where}</small>
-              <small>留多久：{item.keep}</small>
-            </span>
-          </div>
-        ))}
-      </section>
-
       {deletion.status === "closed" ? (
         <div className="row-card">
-          <span>
+          <div className="privacy-delete-info">
             <b>删除账号</b>
             <small data-testid="privacy-delete-note">
-              Bot、项目、对话、例行、授权一起删掉，连着的电脑会断开。删了找不回来。电脑上的数据目录和 App
-              存的连接凭据不会跟着删。要在 Mac 上清干净，先退出白泽 App，再删掉整个 ~/Library/Application Support/白泽
-              目录，连接凭据和 App 设置都在这里，不在 bots 下面。
+              删除 Bot、项目、对话、例行和授权，断开已连接的电脑。删除后无法恢复。电脑上的数据目录和 App
+              存的连接凭据不会跟着删。
             </small>
-          </span>
+            <details className="privacy-details">
+              <summary>如何清理 Mac 上的数据和凭据</summary>
+              <p>
+                先退出白泽 App，再删除整个 <code>~/Library/Application Support/白泽</code> 目录。这个目录也存放 App
+                设置和连接凭据。
+              </p>
+            </details>
+          </div>
           <button
             type="button"
             className="ghost-button"
@@ -171,6 +173,61 @@ export const PrivacyPage = ({ user }: { user: User }) => {
           </span>
         </form>
       )}
+
+      <section className="privacy-storage" data-testid="privacy-storage">
+        <h3 className="group-label" id="privacy-storage-title">
+          资料存放与保留
+        </h3>
+        <table className="privacy-storage-table" role="table" aria-labelledby="privacy-storage-title">
+          <thead role="rowgroup">
+            <tr role="row">
+              <th scope="col" role="columnheader">
+                资料类别
+              </th>
+              {STORAGE_COLUMNS.map(([field, label]) => (
+                <th key={field} scope="col" role="columnheader">
+                  {label}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody role="rowgroup">
+            {STORAGE.map((item) => (
+              <tr key={item.name} role="row" data-testid="privacy-storage-item">
+                <th scope="row" role="rowheader">
+                  {item.name}
+                </th>
+                {STORAGE_COLUMNS.map(([field, label]) => (
+                  <td key={field} role="cell">
+                    <span className="privacy-storage-label" aria-hidden="true">
+                      {label}
+                    </span>
+                    {item[field]}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <details className="privacy-details">
+          <summary>技术细节与目录路径</summary>
+          <ul>
+            <li>
+              Mac 上的白泽 App 数据目录：<code>~/Library/Application Support/白泽/bots</code>
+            </li>
+            <li>
+              远程电脑的数据目录：<code>/home/node/.baize/bots</code>
+            </li>
+            <li>
+              Bot 文件夹内的 <code>sessions</code> 按群存会话，<code>skills</code> 存技能副本，<code>drafts</code>{" "}
+              存配图，<code>brand.md</code> 存品牌手册。
+            </li>
+            <li>
+              电脑的数据目录内，<code>chrome-profile</code> 存浏览器登录态。
+            </li>
+          </ul>
+        </details>
+      </section>
     </div>
   );
 };

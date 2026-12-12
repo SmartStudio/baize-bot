@@ -117,9 +117,18 @@ export const TeamPage = ({ bots, conversations, onCreateBot }: Props) => {
           <Download size={14} aria-hidden="true" />
           从链接导入
         </button>
-        <button type="button" className="ghost-button" data-testid="new-bot" onClick={onCreateBot}>
-          <Plus size={14} aria-hidden="true" />新 Bot
-        </button>
+        <div className="team-create">
+          <button
+            type="button"
+            className="ghost-button"
+            data-testid="new-bot"
+            aria-describedby="team-create-note"
+            onClick={onCreateBot}
+          >
+            <Plus size={14} aria-hidden="true" />新 Bot
+          </button>
+          <small id="team-create-note">点击后立即创建</small>
+        </div>
       </header>
       <section className="blk">
         <div className="blk-h">

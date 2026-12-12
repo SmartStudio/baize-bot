@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronRight, Pencil, X } from "lucide-react";
+import { Pencil, X } from "lucide-react";
 import { BotHue, BotShape, type Bot, type BotId } from "@baize/shared";
 import type { BotDraft } from "../api/client.js";
 import { BotAvatar, SHAPES } from "./BotAvatar.js";
@@ -12,8 +12,6 @@ type Props = {
   onResume: (botId: BotId) => Promise<void>;
   onClose: () => void;
 };
-
-const LATER_ROWS = [{ title: "已登录站点", note: "在电脑里登录一次，所有 Bot 共用 · 后续" }];
 
 const RUN_STATE_FAILED: Record<Bot["runState"], string> = {
   running: "没停下来，再试一次",
@@ -150,15 +148,12 @@ export const BotSettingsPanel = ({ bot, onChange, onPause, onResume, onClose }: 
         />
       </div>
       <RunStateRow bot={bot} onPause={onPause} onResume={onResume} />
-      {LATER_ROWS.map((row) => (
-        <div className="row-card is-later" key={row.title}>
-          <span>
-            <b>{row.title}</b>
-            <small>{row.note}</small>
-          </span>
-          <ChevronRight size={16} aria-hidden="true" />
-        </div>
-      ))}
+      <div className="row-card is-later">
+        <span>
+          <b>已登录站点</b>
+          <small>暂不可用</small>
+        </span>
+      </div>
     </aside>
   );
 };

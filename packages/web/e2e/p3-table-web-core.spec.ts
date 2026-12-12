@@ -81,6 +81,21 @@ test("没人下注时按钮写过牌，有人下注时写跟注和数额", async
   await expect(page.getByTestId("action-pass"), "转牌圈 1 号过牌，没人下注").toHaveText("过牌");
 });
 
+test("短窗口能滚到全部出牌控件，侧栏设置不跟着牌桌滚走", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 640 });
+  const groupId = await openTable(page, "web-core-short");
+  await drain(page, groupId);
+  await expect(page.getByTestId("raise-amount")).toBeEnabled();
+  await page.getByTestId("felt-me").hover();
+  await page.mouse.wheel(0, 650);
+  for (const id of ["sidebar-settings", "action-raise", "raise-amount", "raise-quick-all"]) {
+    await expect(page.getByTestId(id)).toBeInViewport({ ratio: 1 });
+  }
+  await page.getByTestId("raise-step-up").click();
+  await expect(page.getByTestId("raise-amount")).not.toHaveValue("100");
+  await pressPass(page);
+});
+
 test("加注低于最小额时按钮不可点，说明之外一键改成最小", async ({ page }) => {
   const groupId = await openTable(page, "web-core-raise");
   await drain(page, groupId);

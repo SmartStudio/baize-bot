@@ -80,7 +80,6 @@ const DraftMeta = ({ draft, content }: { draft: Draft; content: ContentBook }) =
   );
 };
 
-// 草稿卡和计划卡里展开的那一条共用这一块：原话、正文、改过的提示。只有待批的能改。
 const DraftBody = ({
   draft,
   text,
@@ -97,7 +96,7 @@ const DraftBody = ({
       </blockquote>
     ) : null}
     {onText === null ? (
-      <p className="draft-text">{draft.content.text}</p>
+      <p className="draft-text">{text}</p>
     ) : (
       <textarea
         className={`draft-editor${text === draft.content.text ? "" : " is-edited"}`}
@@ -236,7 +235,7 @@ export const DraftCard = ({
       <DraftMeta draft={draft} content={content} />
       <DraftBody
         draft={draft}
-        text={current}
+        text={draft.status === "pending" ? current : draft.content.text}
         onText={draft.status === "pending" ? (text) => setEdit({ base: draft.content.text, text }) : null}
       />
       {draft.status === "pending" ? (
@@ -290,11 +289,13 @@ const PlanFolded = ({ plan }: { plan: ContentPlan }) => (
 
 export const PlanCard = ({
   planId,
+  review = false,
   botName,
   content,
   actions,
 }: {
   planId: ContentPlanId;
+  review?: boolean;
   botName: string | null;
   content: ContentBook;
   actions: ContentActions;
@@ -311,6 +312,7 @@ export const PlanCard = ({
     .map((id) => content.drafts[id])
     .filter((draft): draft is Draft => draft !== undefined)
     .sort(byScheduledAt);
+  const incomplete = review && drafts.length !== plan.draftIds.length;
   const edits = drafts.flatMap((draft) => {
     const text = editedText(draft, texts[draft.id]);
     return text === draft.content.text ? [] : [{ draftId: draft.id, content: withText(draft.content, text) }];
@@ -342,7 +344,7 @@ export const PlanCard = ({
   };
 
   return (
-    <div className="card plan-card" data-testid="plan-card" data-status={plan.status}>
+    <div className={`card plan-card${review ? " is-review" : ""}`} data-testid="plan-card" data-status={plan.status}>
       <div className="draft-card-head">
         <Megaphone size={16} aria-hidden="true" />
         <span className="draft-card-title">
@@ -357,6 +359,11 @@ export const PlanCard = ({
         {drafts.map((draft) => {
           const text = editedText(draft, texts[draft.id]);
           const expanded = open.has(draft.id);
+          const title = review
+            ? draft.content.kind === "post"
+              ? (draft.content.title ?? "草稿正文")
+              : draftText(draft)
+            : firstLine(text);
           return (
             <li
               className={`plan-draft${expanded ? " is-open" : ""}`}
@@ -375,30 +382,50 @@ export const PlanCard = ({
                   {draft.scheduledAt === null ? "批完就发" : timeText(draft.scheduledAt)}
                 </span>
                 <span className="badge">{PLATFORM[draft.platform]}</span>
-                <span className="plan-draft-line">{firstLine(text)}</span>
+                <span className="plan-draft-line">{title}</span>
                 {text === draft.content.text ? null : <span className="badge badge-accepted">已改</span>}
-                {expanded ? (
-                  <ChevronDown size={14} aria-hidden="true" />
-                ) : (
-                  <ChevronRight size={14} aria-hidden="true" />
-                )}
+                <span className="plan-draft-edit">
+                  {review ? (expanded ? "收起编辑" : "编辑") : null}
+                  {expanded ? (
+                    <ChevronDown size={14} aria-hidden="true" />
+                  ) : (
+                    <ChevronRight size={14} aria-hidden="true" />
+                  )}
+                </span>
               </button>
-              {expanded ? (
+              {expanded || review ? (
                 <div className="plan-draft-body">
                   <DraftMeta draft={draft} content={content} />
                   <DraftBody
                     draft={draft}
                     text={text}
-                    onText={(next) =>
-                      setTexts((current) => ({ ...current, [draft.id]: { base: draft.content.text, text: next } }))
+                    onText={
+                      expanded
+                        ? (next) =>
+                            setTexts((current) => ({
+                              ...current,
+                              [draft.id]: { base: draft.content.text, text: next },
+                            }))
+                        : null
                     }
                   />
+                  {review && text !== draft.content.text ? (
+                    <details className="plan-draft-original">
+                      <summary>查看修改前正文</summary>
+                      <p className="draft-text">{draft.content.text}</p>
+                    </details>
+                  ) : null}
                 </div>
               ) : null}
             </li>
           );
         })}
       </ol>
+      {incomplete ? (
+        <p className="draft-error" role="status">
+          有草稿未加载，暂不能批准。
+        </p>
+      ) : null}
       <p className="plan-note">批准后按排期发出，不再逐条问你。发之前内容被改动，会重新问。</p>
       <div className="approval-actions draft-actions">
         <button
@@ -414,7 +441,7 @@ export const PlanCard = ({
           type="button"
           className="primary-button"
           data-testid="plan-approve"
-          disabled={deciding !== null || edits.some((edit) => edit.content.text.trim().length === 0)}
+          disabled={deciding !== null || incomplete || edits.some((edit) => edit.content.text.trim().length === 0)}
           onClick={() => run("approve", () => actions.approvePlan(plan.id, { edits }))}
         >
           {deciding === "approve"

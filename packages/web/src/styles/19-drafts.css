@@ -23,6 +23,10 @@
   padding: var(--space-5) var(--space-6);
 }
 
+.turn-system > .message[data-kind="draft"] {
+  width: min(100%, var(--composer-max-w));
+}
+
 .draft-card-head {
   display: flex;
   gap: var(--space-4);
@@ -71,6 +75,7 @@
   color: var(--fg-1);
   font: var(--type-body);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .draft-editor {
@@ -179,6 +184,69 @@
   white-space: nowrap;
 }
 
+.plan-draft-edit {
+  display: inline-flex;
+  flex: none;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.plan-card.is-review {
+  max-width: none;
+}
+
+.plan-card.is-review .plan-draft-toggle {
+  display: grid;
+  grid-template-columns: 7rem 4.5rem minmax(0, 1fr) auto auto;
+}
+
+.plan-card.is-review .plan-draft-toggle > .badge {
+  justify-self: start;
+}
+
+.plan-card.is-review .plan-draft-edit {
+  grid-column: 5;
+  color: var(--fg-2);
+  font: var(--type-caption);
+}
+
+.plan-card.is-review .plan-draft-line {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.plan-card.is-review :is(.plan-draft-time, .draft-meta, .plan-draft-original) {
+  color: var(--fg-2);
+  font: var(--type-caption);
+}
+
+.plan-card.is-review .plan-draft-time {
+  font-variant-numeric: tabular-nums;
+}
+
+.plan-draft-original summary {
+  cursor: pointer;
+}
+
+.plan-draft-original p {
+  margin-top: var(--space-3);
+}
+
+@media (max-width: 540px) {
+  .plan-card.is-review .plan-draft-toggle {
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
+  }
+
+  .plan-card.is-review .plan-draft-line {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .plan-card.is-review .plan-draft-edit {
+    grid-column: 4;
+  }
+}
+
 .plan-draft-body {
   display: flex;
   flex-direction: column;
@@ -285,15 +353,46 @@
 }
 
 .account-row-head {
-  width: 100%;
+  align-items: flex-start;
+  flex-wrap: wrap;
   border: 0;
   border-radius: 0;
-  text-align: left;
-  cursor: pointer;
 }
 
-.account-row-head > span:first-child {
-  flex: 1;
+.account-identity {
+  display: grid;
+  flex: 1 1 calc(var(--space-12) * 5);
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.account-name,
+.account-connection-details {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  overflow-wrap: anywhere;
+}
+
+.account-name b {
+  overflow-wrap: anywhere;
+}
+
+.account-name .account-login {
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-full);
+  background: var(--bg-inset);
+}
+
+.account-row[data-login]:not([data-login="valid"]) .account-login {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.account-permissions {
+  flex: none;
+  gap: var(--space-3);
 }
 
 .account-tier {
@@ -307,7 +406,7 @@
   flex-direction: column;
   gap: var(--space-2);
   margin: 0;
-  padding: 0 var(--space-4) var(--space-4);
+  padding: var(--space-2) var(--space-4) var(--space-4);
   border: 0;
 }
 
@@ -360,15 +459,21 @@
 
 .account-login-action {
   display: flex;
-  gap: var(--space-4);
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
   align-items: center;
-  justify-content: flex-end;
-  margin: 0;
-  padding: 0 var(--space-6) var(--space-5);
+  min-width: 0;
 }
 
-.account-row > .scope-reconnect {
-  padding: 0 var(--space-6) var(--space-5);
+.account-login-action > .primary-button {
+  height: var(--control-h-md);
+  padding: 0 var(--space-6);
+  white-space: nowrap;
+}
+
+.account-identity > .scope-reconnect {
+  flex-wrap: wrap;
+  justify-content: flex-start;
 }
 
 .scope-reconnect {
@@ -384,13 +489,12 @@
   font: var(--type-caption);
 }
 
-.account-login-note {
-  flex: 1;
+.row-card .account-login-note {
   color: var(--fg-2);
   font: var(--type-caption);
 }
 
-.account-login-note.is-alert,
+.row-card .account-login-note.is-alert,
 .account-connect-error {
   color: var(--danger);
   font: var(--type-caption);

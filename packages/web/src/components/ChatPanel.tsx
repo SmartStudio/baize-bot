@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowDown, SendHorizontal, Sparkles, Users } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 import type { Bot, BotId, ChecklistItem, GroupId, Message, MessageId, Skill } from "@baize/shared";
@@ -189,11 +189,35 @@ export const ChatPanel = ({
   const draft = useComposerDraft(groupId);
   const failed = useFailureToast();
   const [pickerOff, setPickerOff] = useState(false);
+  const [knowOpen, setKnowOpen] = useState(false);
   const thread = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
   const [showScroll, setShowScroll] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const team = conversation.kind === "team";
+  const current = team ? conversation.task.currentBotId : null;
+  const groupHandoffs = team ? Object.values(handoffs).filter((item) => item.groupId === groupId) : [];
+  const pending = groupHandoffs.find((item) => item.status === "pending");
+  const handling = team ? conversation.task.handled.findLast((record) => record.to === null) : undefined;
+  let handoffStatus: string | null = null;
+  if (team && conversation.pendingHandoffs > 0) {
+    handoffStatus =
+      pending !== undefined && conversation.pendingHandoffs === 1
+        ? `等待${lookup(pending.toBotId).name}确认接手`
+        : `${conversation.pendingHandoffs} 项等待确认接手`;
+  } else if (
+    handling !== undefined &&
+    handling.botId === current &&
+    groupHandoffs.some(
+      (item) =>
+        item.status === "accepted" &&
+        item.toBotId === current &&
+        item.acceptedAt !== null &&
+        Date.parse(item.acceptedAt) >= Date.parse(handling.from),
+    )
+  ) {
+    handoffStatus = "已确认接手";
+  }
   // 交接卡上的清单指针要指出那一项的正文。单 Bot 群没有任务卡，也就没有清单可指。
   const checklist = conversation.kind === "team" ? conversation.task.checklist : NO_CHECKLIST;
   const members = memberIdsOf(conversation)
@@ -255,9 +279,7 @@ export const ChatPanel = ({
     navigate(location.pathname, { replace: true, state: null });
   }, [prefill, groupId, location.pathname, navigate]);
 
-  // 不列依赖、每次渲染都钉一遍：审批、交接推回来改的是卡片的高度，消息列表没变。用户刚滚过、滚动事件还没到时
-  // 钉回去就把人拽回滚之前，这时只重记。
-  useLayoutEffect(() => {
+  const syncThreadPosition = useCallback(() => {
     const list = thread.current;
     if (list === null) return;
     if (anchor.current === null || !scrolledSince(list, anchor.current)) {
@@ -265,7 +287,17 @@ export const ChatPanel = ({
       else if (anchor.current !== null) keepInPlace(list, anchor.current);
     }
     anchor.current = anchorOf(list);
-  });
+  }, []);
+
+  useLayoutEffect(syncThreadPosition);
+
+  useLayoutEffect(() => {
+    const list = thread.current;
+    if (!knowOpen || team || list === null) return;
+    const observer = new ResizeObserver(syncThreadPosition);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [knowOpen, team, syncThreadPosition]);
 
   useEffect(() => {
     const list = thread.current;
@@ -343,13 +375,22 @@ export const ChatPanel = ({
                 </span>
                 {computerChoices === null ? null : <TeamComputers view={computerChoices} members={members} />}
               </div>
+              <div className="chat-responsibility" aria-live="polite">
+                <span data-testid="task-current">
+                  负责人 <strong>{current === null ? "还没人接手" : lookup(current).name}</strong>
+                </span>
+                {handoffStatus === null ? null : (
+                  <span className="chat-handoff-status" data-testid="task-handoff-status">
+                    {handoffStatus}
+                  </span>
+                )}
+              </div>
               <div className="chat-members" data-testid="chat-members">
                 {members.map((bot) => (
                   <span className="chat-member" data-testid="chat-member" key={bot.id}>
                     <BotAvatar shape={bot.shape} hue={bot.hue} state={avatarStateOf(bot)} size="xs" />
                     {bot.name}
                     {conversation.chiefBotId === bot.id ? <em className="tag">首席</em> : null}
-                    {conversation.task.currentBotId === bot.id ? <em className="tag">经手</em> : null}
                   </span>
                 ))}
                 {turn?.current ? (
@@ -372,6 +413,8 @@ export const ChatPanel = ({
           avatarState={avatarStateOf(lead)}
           panelOpen={botPanelOpen}
           onTogglePanel={onToggleBotPanel}
+          knowOpen={knowOpen}
+          onToggleKnow={() => setKnowOpen((open) => !open)}
         />
       )}
       {conversation.kind === "team" ? (

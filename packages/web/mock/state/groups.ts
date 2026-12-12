@@ -145,11 +145,10 @@ export const respondersOf = (groupId: string, mentions: BotId[]): BotId[] => {
   return mentions.length > 0 ? [] : members;
 };
 
-export const assignTask = (groupId: string, botId: BotId): TopicTask | null => {
+export const assignTask = (groupId: string, botId: BotId, now = new Date().toISOString()): TopicTask | null => {
   const taskId = groups.get(groupId)?.taskId;
   const task = taskId === undefined ? undefined : tasks.get(taskId);
   if (task === undefined || task.currentBotId === botId) return null;
-  const now = new Date().toISOString();
   const handled = task.handled.map((record) => (record.to === null ? { ...record, to: now } : record));
   return writeTask(task.id, { currentBotId: botId, handled: [...handled, { botId, from: now, to: null }] });
 };

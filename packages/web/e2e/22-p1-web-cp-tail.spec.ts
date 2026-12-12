@@ -1,7 +1,6 @@
 import { MessageListResponse, RoutineListResponse } from "@baize/shared";
 import { expect, login, openSettings, test, type Page } from "./fixtures";
 
-const GREETING = "想让我帮你做成什么事？说一句就行";
 const SAID = "这周推广一下新版本";
 
 const apiRequests = (page: Page): string[] => {
@@ -24,7 +23,7 @@ test("电脑 hello 补建主助理后，开着的首页不刷新就能用输入�
   expect((await page.request.post("/api/test/assistant-hello")).status()).toBe(204);
 
   await expect(input, "补建的推送到了就解禁，不用刷新").toBeEnabled();
-  await expect(page.getByTestId("today-assistant-text"), "首页跟着显示主助理的开场白").toHaveText(GREETING);
+  await expect(page.getByTestId("today-assistant-latest"), "默认开场白只在主助理对话里显示").toHaveCount(0);
   await expect(page.getByTestId("assistant-nav"), "侧栏出了主助理").toBeVisible();
   await expect(page.getByTestId("group-item"), "主助理的单聊不当成项目列进侧栏").toHaveCount(groups);
 
@@ -39,14 +38,6 @@ test("电脑 hello 补建主助理后，开着的首页不刷新就能用输入�
       return history.some((message) => message.body.kind === "user" && message.body.text === SAID);
     }, "输入框发进补建出来的主助理单聊")
     .toBe(true);
-});
-
-test("首页显示主助理最近一句，点它进主助理单聊", async ({ page }) => {
-  await login(page);
-  const latest = page.getByTestId("today-assistant-latest");
-  await expect(latest.getByTestId("today-assistant-text")).toHaveText(GREETING);
-  await latest.click();
-  await expect(page).toHaveURL(/\/g\/grp_assistant$/);
 });
 
 test("例行页一次拉全部例行，不再按 Bot 一个个拉", async ({ page }) => {
@@ -155,7 +146,7 @@ test("today 回包慢时主助理连说四句，同一时刻最多一个 today �
   page,
 }) => {
   await login(page);
-  await expect(page.getByTestId("today-assistant-text"), "首次 today 已经落地").toHaveText(GREETING);
+  await expect(page.getByTestId("today-composer-input"), "首次 today 已经落地").toBeEnabled();
 
   let release = () => {};
   const gate = new Promise<void>((resolve) => {
@@ -196,7 +187,7 @@ test("today 回包慢时主助理连说四句，同一时刻最多一个 today �
 test("today 在途时主助理又说了一句，落后的那趟回包不上屏，只显示补拉回来的最新一句", async ({ page }) => {
   await login(page);
   const text = page.getByTestId("today-assistant-text");
-  await expect(text, "首次 today 已经落地").toHaveText(GREETING);
+  await expect(page.getByTestId("today-composer-input"), "首次 today 已经落地").toBeEnabled();
   await page.evaluate(() => {
     const seen: string[] = [];
     (window as Window & { __assistantTexts?: string[] }).__assistantTexts = seen;

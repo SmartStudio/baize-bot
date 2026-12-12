@@ -111,14 +111,12 @@ test("点开一场进牌桌页，回来写接着打", async ({ page }) => {
   expect((await tableOf(page, table.groupId)).hand?.number, "接着打不再发新手").toBe(1);
 });
 
-test("新项目弹窗里选牌桌，直接建桌进项目页", async ({ page }) => {
+test("首页快捷入口直接建桌进项目页", async ({ page }) => {
   await login(page);
-  await page.getByTestId("new-project").click();
-  await page.getByTestId("new-project-table").click();
+  await page.getByRole("button", { name: "和 AI 打一局" }).click();
 
   await expect(page, "进新桌的项目页").toHaveURL(/\/p\/grp_poker_/);
   await expect(page.getByTestId("poker-project")).toBeVisible();
-  await expect(page.getByTestId("new-project-dialog"), "弹窗关掉").toHaveCount(0);
   await expect(page.getByTestId("poker-seat-name")).toHaveText(["阿豹", "茉莉", "大刘", "老白"]);
   await expect(page.locator('[data-testid=group-item][data-group-title="周末德州"]'), "侧栏多了这个项目").toHaveCount(
     1,

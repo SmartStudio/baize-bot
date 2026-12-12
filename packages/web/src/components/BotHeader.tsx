@@ -106,17 +106,20 @@ export const BotHeader = ({
   avatarState = "idle",
   panelOpen,
   onTogglePanel,
+  knowOpen,
+  onToggleKnow,
 }: {
   bot: Bot;
   avatarState?: BotAvatarState;
   panelOpen: boolean;
   onTogglePanel: () => void;
+  knowOpen: boolean;
+  onToggleKnow: () => void;
   // 没得选或这个群的选择还没拉回来时为 null，不画选择器。
   computerChoices: ComputerChoicesView | null;
 }) => {
   const { state, actions } = useApp();
   const failed = useFailureToast();
-  const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [syncingTools, setSyncingTools] = useState<BotId | null>(null);
@@ -241,17 +244,17 @@ export const BotHeader = ({
         type="button"
         className="bot-know-toggle"
         data-testid="bot-know-toggle"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
+        aria-expanded={knowOpen}
+        onClick={onToggleKnow}
       >
-        {open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+        {knowOpen ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
         <b>它知道的</b>
         <span>
           记住 {remembered} 条 · 会 {known} 件事 · 在 {projects.length} 个项目
         </span>
       </button>
-      {open ? (
-        <div className="bot-know" data-testid="bot-know">
+      {knowOpen ? (
+        <div className="bot-know" data-testid="bot-know" role="region" aria-label="它知道的" tabIndex={0}>
           <section>
             <h3>记住的</h3>
             {preferences === undefined ? (

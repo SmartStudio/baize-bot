@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -15,6 +16,7 @@ import { UpdateBrandRequest, type BrandBook, type BrandEdit } from "@baize/share
 import { RequestFailed } from "../api/client.js";
 import { useApp } from "../state/app.js";
 import type { SessionId } from "../state/types.js";
+import { brandEditDiff } from "./brandEditDiff.js";
 
 // 控制面 repo/brand.ts 的 BRAND_MAX_CHARS。shared 没导出这个数，超了控制面照样回 400，这里只为提前说清楚。
 export const BRAND_MAX_CHARS = 8000;
@@ -98,24 +100,37 @@ const timeText = (at: string): string => {
   return `${date.getMonth() + 1}月${date.getDate()}日`;
 };
 
-const EditRow = ({ edit, onRemove }: { edit: BrandEdit; onRemove: () => void }) => (
-  <li className="brand-edit" data-testid="brand-edit">
-    <span className="brand-edit-pair">
-      <del data-testid="brand-edit-before">{edit.before}</del>
-      <ins data-testid="brand-edit-after">{edit.after}</ins>
-    </span>
-    <small>{timeText(edit.at)}</small>
-    <button
-      type="button"
-      className="icon-button"
-      data-testid="brand-edit-remove"
-      aria-label="这条不算，删掉"
-      onClick={onRemove}
-    >
-      <X size={14} aria-hidden="true" />
-    </button>
-  </li>
-);
+const EditRow = ({ edit, onRemove }: { edit: BrandEdit; onRemove: () => void }) => {
+  const { before, after } = useMemo(() => brandEditDiff(edit.before, edit.after), [edit.before, edit.after]);
+  return (
+    <li className="brand-edit" data-testid="brand-edit">
+      <dl className="brand-edit-pair">
+        <div>
+          <dt>原稿</dt>
+          <dd data-testid="brand-edit-before">
+            {before.map(({ text, changed }, i) => (changed ? <del key={i}>{text}</del> : text))}
+          </dd>
+        </div>
+        <div>
+          <dt>采用稿</dt>
+          <dd data-testid="brand-edit-after">
+            {after.map(({ text, changed }, i) => (changed ? <ins key={i}>{text}</ins> : text))}
+          </dd>
+        </div>
+      </dl>
+      <small>{timeText(edit.at)}</small>
+      <button
+        type="button"
+        className="icon-button"
+        data-testid="brand-edit-remove"
+        aria-label="这条不算，删掉"
+        onClick={onRemove}
+      >
+        <X size={14} aria-hidden="true" />
+      </button>
+    </li>
+  );
+};
 
 export const BrandBookDialog = ({ onClose }: { onClose: () => void }) => {
   const { state, actions } = useApp();

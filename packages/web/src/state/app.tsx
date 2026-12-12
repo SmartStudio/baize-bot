@@ -41,6 +41,7 @@ import {
   type DecideRoutineOfferRequest,
   type DecidePreferenceOfferRequest,
   type DecideSkillOfferRequest,
+  type Routine,
   type RoutineId,
   type Settings,
   type ToolConnectionId,
@@ -136,7 +137,7 @@ export type AppActions = {
   loadRoutines: () => Promise<void>;
   updateRoutine: (routineId: RoutineId, patch: UpdateRoutineRequest) => Promise<void>;
   deleteRoutine: (routineId: RoutineId) => Promise<void>;
-  runRoutine: (routineId: RoutineId) => Promise<void>;
+  runRoutine: (routineId: RoutineId) => Promise<Routine | undefined>;
   loadSkills: (botId: BotId) => Promise<void>;
   loadPreferences: (botId: BotId) => Promise<void>;
   deletePreference: (preference: Preference) => Promise<void>;
@@ -717,7 +718,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       }),
       runRoutine: signedIn(async ({ api, put }, routineId: RoutineId) => {
         const seq = nextSeq();
-        put({ type: "routine_upserted", routine: await api.runRoutine(routineId), seq });
+        const routine = await api.runRoutine(routineId);
+        put({ type: "routine_upserted", routine, seq });
+        return routine;
       }),
       loadSkills: signedIn((scope, botId: BotId) =>
         loadBucket(scope, `skills:${botId}`, ANY_FLIGHT, async (seq) => {

@@ -283,11 +283,12 @@ const playHandoff = async (groupId: string, botId: BotId, push: (event: ServerPu
 
   await waitForHandoffAccept(handoff.id);
   if (currentGeneration() !== run) return;
-  const accepted = Handoff.parse({ ...handoff, status: "accepted", acceptedAt: new Date().toISOString() });
+  const acceptedAt = new Date().toISOString();
+  const accepted = Handoff.parse({ ...handoff, status: "accepted", acceptedAt });
   handoffs.set(accepted.id, accepted);
   push({ type: "handoff_updated", handoff: accepted });
   // 接手就是换经手人，控制面那边复用 setCurrentBot，mock 这边是同一件事。
-  const assigned = assignTask(groupId, toBotId);
+  const assigned = assignTask(groupId, toBotId, acceptedAt);
   if (assigned !== null) push({ type: "task_updated", task: assigned });
 };
 

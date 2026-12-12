@@ -34,7 +34,7 @@ test("例行页按日常和项目分组", async ({ page }) => {
     /订单周报/,
   );
   await expect(section(page, "日常").getByTestId("routine-row")).toHaveCount(1);
-  await expect(row(page, "订单周报").getByTestId("routine-state"), "三态 chip").toHaveText("在跑");
+  await expect(row(page, "订单周报").getByTestId("routine-state"), "三态 chip").toHaveText("已启用");
 });
 
 test("auto_paused 的例行有横幅，点恢复后横幅消失、侧栏点灭", async ({ page }) => {
@@ -59,7 +59,7 @@ test("auto_paused 的例行有横幅，点恢复后横幅消失、侧栏点灭",
 
   await expect(banner, "恢复后横幅消失").toHaveCount(0);
   await expect(dot, "侧栏点跟着灭").toHaveCount(0);
-  await expect(row(page, "小红书数据周报").getByTestId("routine-state")).toHaveText("在跑");
+  await expect(row(page, "小红书数据周报").getByTestId("routine-state")).toHaveText("已启用");
 });
 
 test("点改后跳到对话且输入框有预填", async ({ page }) => {
@@ -215,7 +215,7 @@ test("暂停失败时例行页说清楚，状态不变", async ({ page }) => {
   await row(page, "每日工单早报").getByTestId("routine-toggle").click();
 
   await expect(page.getByTestId("routine-state-error"), "失败原因可见").toContainText("复核：暂停失败");
-  await expect(row(page, "每日工单早报").getByTestId("routine-state"), "没有装作停了").toHaveText("在跑");
+  await expect(row(page, "每日工单早报").getByTestId("routine-state"), "没有装作停了").toHaveText("已启用");
   expect(errors, "失败被接住，不成未处理的异常").toEqual([]);
 });
 
@@ -284,7 +284,7 @@ test("项目页折叠行的三态 chip 跟例行推送走", async ({ page }) => 
   await expect(page.getByTestId("project-page")).toBeVisible();
   await page.getByTestId("project-fold").locator("summary").click();
   const chip = page.getByTestId("project-fold").getByTestId("routine-state");
-  await expect(chip).toHaveText("在跑");
+  await expect(chip).toHaveText("已启用");
 
   const routines = (await (await page.request.get("/api/routines")).json()) as {
     items: { id: string; name: string }[];
@@ -296,9 +296,9 @@ test("项目页折叠行的三态 chip 跟例行推送走", async ({ page }) => 
   await patch("auto_paused");
   await expect(chip, "另一处改成自己停了，项目页跟着变").toHaveText("自己停了");
   await patch("paused");
-  await expect(chip).toHaveText("暂停了");
+  await expect(chip).toHaveText("已暂停");
   await patch("on");
-  await expect(chip).toHaveText("在跑");
+  await expect(chip).toHaveText("已启用");
 });
 
 // 请求头先发、请求体扣住。服务端发回 100 Continue 的同一段同步代码里就会调起路由，

@@ -96,23 +96,23 @@ test("删除例行任务要二次确认，取消和超时都不删除", async ({
   await expect(rows, "确认删除后列表少一条").toHaveCount(0);
 });
 
-test("在列表里暂停一条例行任务，那一行的状态变「暂停了」，只剩恢复", async ({ page }) => {
+test("在列表里暂停一条例行任务，那一行的状态变「已暂停」，只剩恢复", async ({ page }) => {
   await login(page);
   await openRoutines(page, "小服");
   const row = page.getByTestId("routine-row").first();
-  await expect(row.getByTestId("routine-state")).toHaveText("在跑");
+  await expect(row.getByTestId("routine-state")).toHaveText("已启用");
   await expect(row.getByTestId("routine-row-note"), "触发时刻一直写着，停没停看 chip").toHaveText("工作日 09:00");
 
   await row.getByTestId("routine-toggle").click();
 
-  await expect(row.getByTestId("routine-state")).toHaveText("暂停了");
+  await expect(row.getByTestId("routine-state")).toHaveText("已暂停");
   await expect(row.getByTestId("routine-toggle"), "停着的只给恢复").toHaveText("恢复");
   await expect(row.getByTestId("routine-run"), "停着的不在列表上试跑").toHaveCount(0);
   await expect(page.getByTestId("routine-stopped"), "自己暂停的不出横幅").toHaveCount(0);
 
   await page.reload();
   await openRoutines(page, "小服");
-  await expect(page.getByTestId("routine-row").first().getByTestId("routine-state")).toHaveText("暂停了");
+  await expect(page.getByTestId("routine-row").first().getByTestId("routine-state")).toHaveText("已暂停");
 });
 
 test("给 webhook 地址打一下，群里照样跑起来，运行记录靠推送回到列表", async ({ page }) => {
