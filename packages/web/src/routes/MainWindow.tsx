@@ -498,6 +498,10 @@ export const MainWindow = () => {
             }}
             onOpenTask={() => setTaskOpenFor(groupId)}
             computerChoices={computerChoices}
+            stopping={ready.stoppingGroups[conversation.groupId] === true}
+            onStop={async (target) => {
+              await actions.stopGroup(target);
+            }}
             botPanelOpen={botPanelShown}
             onToggleBotPanel={() => {
               // 主动要看设置，就把占着右栏的检查器让出来。

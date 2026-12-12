@@ -86,14 +86,20 @@ export function createHelperTools(context: HelperContext): readonly RunnerTool[]
           activeRun: () => parent,
           laneFence: {
             headers: () => context.gate.laneFence.headers(parent.run.runId),
-            beforeEffect: (_runId, helperCallId, action) =>
-              context.gate.laneFence.beforeEffect(parent.run.runId, `${callId}/${helperCallId}`, action),
+            beforeEffect: (_runId, helperCallId, action, options) =>
+              context.gate.laneFence.beforeEffect(parent.run.runId, `${callId}/${helperCallId}`, action, {
+                ...options,
+                ephemeral: true,
+              }),
             toolSettled: (_runId, helperCallId) =>
               context.gate.laneFence.toolSettled(parent.run.runId, `${callId}/${helperCallId}`),
           },
           approvals: {
-            ask: (request, askSignal) =>
-              context.gate.approvals.ask({ ...request, callId: `${callId}/${request.callId}` }, askSignal),
+            ask: (request, askSignal, options) =>
+              context.gate.approvals.ask({ ...request, callId: `${callId}/${request.callId}` }, askSignal, {
+                ...options,
+                ephemeral: true,
+              }),
             block: () => undefined,
           },
         };

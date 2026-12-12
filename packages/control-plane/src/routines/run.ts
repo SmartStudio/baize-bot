@@ -40,20 +40,26 @@ export type RoutineDeps = {
  * 派活那一步就没成，群里已经有一句为什么，运行记录不该停在「运行中」。
  * 选不到电脑的原因和群里那句同源，运行记录只留原因，不补跑。
  */
-function notDispatchedNote(outcome: Exclude<DispatchOutcome, { kind: "sent" }>): string {
+function notDispatchedSettlement(outcome: Exclude<DispatchOutcome, { kind: "sent" }>): {
+  readonly status: "stopped" | "failed";
+  readonly note: string;
+} {
   switch (outcome.kind) {
+    case "cancelled":
+      return { status: "stopped", note: DISPATCH_CANCELLED_NOTE };
     case "unplaced":
-      return `${SELECTION_FAILURE[outcome.reason].why}，没跑起来`;
+      return { status: "failed", note: `${SELECTION_FAILURE[outcome.reason].why}，没跑起来` };
     case "no_target":
-      return "群里没有能派的 Bot，没跑起来";
+      return { status: "failed", note: "群里没有能派的 Bot，没跑起来" };
     case "failed":
-      return DISPATCH_FAILED_NOTE;
+      return { status: "failed", note: DISPATCH_FAILED_NOTE };
   }
 }
 export const WAITING_APPROVAL_NOTE = "1 条等你点头";
 export const RETRY_NEXT_TIME_NOTE = "等你点头，下次照常跑";
 export const EXPIRED_APPROVAL_NOTE = "审批已失效";
 export const DISPATCH_FAILED_NOTE = "派活出错，没跑起来";
+export const DISPATCH_CANCELLED_NOTE = "派活前回合已停止，没跑起来";
 
 /**
  * 跑一次例行任务。到点触发、webhook、试跑走的都是这一条路。
@@ -110,7 +116,8 @@ export async function runRoutine(
     throw error;
   });
   if (outcome.kind !== "sent") {
-    await settleRoutineRun(deps.db, opened.id, "failed", notDispatchedNote(outcome));
+    const settled = notDispatchedSettlement(outcome);
+    await settleRoutineRun(deps.db, opened.id, settled.status, settled.note);
     await autoPauseIfUnseen(deps.db, row.id);
   }
   // 用户自己发的消息派不出去，群里那句 system 他当场看得到；例行任务没人在看，才要找他。
