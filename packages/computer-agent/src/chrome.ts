@@ -89,8 +89,39 @@ const chromeTempDir = (profileDir: string): string => join(profileDir, "tmp");
 
 const SINGLETON_FILES = ["SingletonLock", "SingletonSocket", "SingletonCookie"] as const;
 
+// 代理被强杀后它自己什么都做不了，Chrome 靠管道 EOF 自己收尾：主线程要等网络服务子进程退出，最多约 10 秒才放弃，
+// 机器满载时关闭线程降到后台优先级还会被饿住，实测出现过超过 45 秒（#136）。看门狗是一个 sh，stdin 的写端只有代理拿着，
+// 代理一退（含 SIGKILL）它就读到 EOF：先给 Chrome 2 秒自己收尾，再对整组 SIGTERM，5 秒后还在就整组 SIGKILL。
+// 只认进程组，Chrome 主进程退了、子进程还在写 profile 时也一并等到。脚本要在 Debian 的 dash 上跑，只用 POSIX 写法：
+// dash 不认 `kill -0 -- -组号`，要写 `kill -s 0 -- -组号`。
+const CHROME_WATCHDOG = `
+cat >/dev/null
+group=-$1
+wait_gone() {
+  n=0
+  while [ "$n" -lt "$1" ] && kill -s 0 -- "$group" 2>/dev/null; do sleep 0.1; n=$((n + 1)); done
+}
+wait_gone 20
+kill -s TERM -- "$group" 2>/dev/null
+wait_gone 50
+kill -s KILL -- "$group" 2>/dev/null
+`;
+
+function watchChrome(pid: number): Writable {
+  const watchdog = spawn("/bin/sh", ["-c", CHROME_WATCHDOG, "chrome-watchdog", String(pid)], {
+    detached: true,
+    stdio: ["pipe", "ignore", "ignore"],
+  });
+  // 起不来时只是少了兜底，Chrome 照样靠管道 EOF 自己退；不挂监听，error 事件会把代理整个带走。
+  watchdog.once("error", () => {});
+  watchdog.unref();
+  const stdin = watchdog.stdin as Writable & { unref?: () => void };
+  stdin.unref?.();
+  return stdin;
+}
+
 // 单独成进程组，代理收到终端的 Ctrl-C 时不跟着挨信号，由代理自己收尾。管道的两头只有代理拿着：
-// libuv 建的 fd 都带 CLOEXEC，Bot 的 bash 继承不到。代理被强杀时管道断开，Chrome 自己退出。
+// libuv 建的 fd 都带 CLOEXEC，Bot 的 bash 继承不到。代理被强杀时管道断开，Chrome 自己退出，看门狗兜底。
 async function spawnChrome(
   binary: string,
   profileDir: string,
@@ -110,10 +141,13 @@ async function spawnChrome(
   child.unref();
   const pid = child.pid;
   if (pid === undefined) throw new Error("Chrome 没有 PID");
+  const watchdog = watchChrome(pid);
   const exited = new Promise<void>((resolve) => {
     if (child.exitCode !== null || child.signalCode !== null) resolve();
     else child.once("exit", () => resolve());
   });
+  // 主进程退了就放看门狗走：组里还有没退完的子进程，它照样按上面的时序收掉。
+  void exited.then(() => watchdog.destroy());
   const pipe: CdpPipe = {
     toChrome: child.stdio[3] as Writable,
     fromChrome: child.stdio[4] as Readable,
