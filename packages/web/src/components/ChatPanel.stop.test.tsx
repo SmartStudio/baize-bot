@@ -60,6 +60,7 @@ const EMPTY_CONTENT: ContentBook = {
   live: {},
   takeover: null,
   terminal: null,
+  rescheduling: {},
   stamps: {},
 };
 
