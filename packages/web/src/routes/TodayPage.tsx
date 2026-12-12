@@ -14,12 +14,15 @@ import {
 import type {
   AccountId,
   ApprovalId,
+  CalendarDraftsQuery,
+  CalendarDraftsResponse,
   DecideApprovalRequest,
   Draft,
   DraftId,
   GroupId,
   MessageBody,
   MessageId,
+  RescheduleDraftRequest,
   TodayAssistantLine,
   TodayResponse,
 } from "@baize/shared";
@@ -544,7 +547,12 @@ type Props = {
   cards: Cards;
   onSend: (groupId: GroupId, text: string) => Promise<void>;
   onDecide: PendingProps["onDecide"];
-  onRescheduleDraft: (draftId: DraftId, scheduledAt: string | null) => Promise<void>;
+  onRescheduleDraft: (draftId: DraftId, request: RescheduleDraftRequest) => Promise<void>;
+  onLoadCalendarDrafts: (
+    query: CalendarDraftsQuery,
+    signal: AbortSignal,
+  ) => Promise<CalendarDraftsResponse | undefined>;
+  calendarRefreshKey: number;
   onOpenGroup: (groupId: GroupId) => void;
   onOpenAccounts: () => void;
   onCreateTable: (requestId: string) => Promise<void>;
@@ -557,6 +565,8 @@ export const TodayPage = ({
   onSend,
   onDecide,
   onRescheduleDraft,
+  onLoadCalendarDrafts,
+  calendarRefreshKey,
   onOpenGroup,
   onOpenAccounts,
   onCreateTable,
@@ -792,8 +802,11 @@ export const TodayPage = ({
               {nextView === "calendar" ? (
                 <ContentCalendar
                   drafts={collectTodayDrafts(data, cards.content.drafts)}
+                  liveDrafts={cards.content.drafts}
                   rescheduling={cards.content.rescheduling}
                   onReschedule={onRescheduleDraft}
+                  onLoadRange={onLoadCalendarDrafts}
+                  refreshKey={calendarRefreshKey}
                   onOpenGroup={onOpenGroup}
                 />
               ) : data.next.length === 0 ? (

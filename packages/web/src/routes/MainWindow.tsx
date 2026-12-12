@@ -553,6 +553,8 @@ export const MainWindow = () => {
             onSend={actions.sendMessage}
             onDecide={actions.decideApproval}
             onRescheduleDraft={actions.rescheduleDraft}
+            onLoadCalendarDrafts={actions.loadCalendarDrafts}
+            calendarRefreshKey={ready.todayVersion}
             onOpenGroup={openGroupPage}
             onArchive={actions.archiveGroup}
             onOpenAccounts={() => setOverlay("accounts")}
@@ -582,6 +584,8 @@ export const MainWindow = () => {
             onSend={actions.sendMessage}
             onDecide={actions.decideApproval}
             onRescheduleDraft={actions.rescheduleDraft}
+            onLoadCalendarDrafts={actions.loadCalendarDrafts}
+            calendarRefreshKey={ready.todayVersion}
             onOpenGroup={openGroupPage}
             onOpenAccounts={() => setOverlay("accounts")}
             onCreateTable={async (requestId) => openProjectPage(await actions.createPokerTable(requestId))}

@@ -22,6 +22,8 @@ import {
   type Bot,
   type BotId,
   type BotTemplate,
+  type CalendarDraftsQuery,
+  type CalendarDraftsResponse,
   type ExportTemplateRequest,
   type ChecklistItem,
   type ProjectGoal,
@@ -41,6 +43,7 @@ import {
   type DecideRoutineOfferRequest,
   type DecidePreferenceOfferRequest,
   type DecideSkillOfferRequest,
+  type RescheduleDraftRequest,
   type Routine,
   type RoutineId,
   type Settings,
@@ -104,7 +107,8 @@ export type AppActions = {
   sendMessage: (groupId: GroupId, text: string) => Promise<void>;
   decideApproval: (approvalId: ApprovalId, request: DecideApprovalRequest) => Promise<void>;
   decideDraft: (draftId: DraftId, request: DecideDraftRequest) => Promise<void>;
-  rescheduleDraft: (draftId: DraftId, scheduledAt: string | null) => Promise<void>;
+  rescheduleDraft: (draftId: DraftId, request: RescheduleDraftRequest) => Promise<void>;
+  loadCalendarDrafts: (query: CalendarDraftsQuery, signal?: AbortSignal) => Promise<CalendarDraftsResponse | undefined>;
   approvePlan: (planId: ContentPlanId, request: ApprovePlanRequest) => Promise<void>;
   returnPlan: (planId: ContentPlanId) => Promise<void>;
   // 首页快照里带着草稿和计划，顺手补进同一张表，首页展开的卡和群里的卡读的是同一份。登录过期时是 undefined。
@@ -575,14 +579,14 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         put({ type: "content_loaded", drafts: [draft], plans: [], seq });
         put({ type: "today_version_bumped" });
       }),
-      rescheduleDraft: signedIn(async ({ api, put, session }, draftId: DraftId, scheduledAt: string | null) => {
+      rescheduleDraft: signedIn(async ({ api, put, session }, draftId: DraftId, request: RescheduleDraftRequest) => {
         const key = `${session.id}:${draftId}`;
         if (reschedulingInFlight.has(key)) return;
         reschedulingInFlight.add(key);
         put({ type: "draft_reschedule_started", draftId });
         const seq = nextSeq();
         try {
-          const { draft } = await api.rescheduleDraft(draftId, { scheduledAt });
+          const { draft } = await api.rescheduleDraft(draftId, request);
           put({ type: "content_loaded", drafts: [draft], plans: [], seq });
           put({ type: "today_version_bumped" });
         } catch (cause) {
@@ -593,6 +597,17 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         } finally {
           reschedulingInFlight.delete(key);
           put({ type: "draft_reschedule_finished", draftId });
+        }
+      }),
+      loadCalendarDrafts: signedIn(async ({ api, put }, query: CalendarDraftsQuery, requestSignal?: AbortSignal) => {
+        const seq = nextSeq();
+        try {
+          const result = await api.calendarDrafts(query, requestSignal);
+          put({ type: "content_loaded", drafts: result.drafts, plans: [], seq });
+          return result;
+        } catch (cause) {
+          if (requestSignal?.aborted) return undefined;
+          throw cause;
         }
       }),
       approvePlan: signedIn(async ({ api, put }, planId: ContentPlanId, request: ApprovePlanRequest) => {

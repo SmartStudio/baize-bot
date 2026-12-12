@@ -216,6 +216,41 @@ export function zonedWallClockToIso(targetDayKey: string, hour: number, minute: 
   return new Date(candidate).toISOString();
 }
 
+export function sameInstant(left: string | null, right: string | null): boolean {
+  if (left === null && right === null) return true;
+  if (left === null || right === null) return false;
+  return Date.parse(left) === Date.parse(right);
+}
+
+export function isUnchangedWallClock(
+  currentScheduledAt: string | null,
+  dateKey: string,
+  timeText: string,
+  timeZone: TimeZone,
+): boolean {
+  if (currentScheduledAt === null) return false;
+  const tz = resolveTimeZone(timeZone);
+  return dayKeyOf(currentScheduledAt, tz) === dateKey && clockTextInZone(currentScheduledAt, tz) === timeText;
+}
+
+export function calendarRangeBounds(
+  days: readonly CalendarDay[],
+  timeZone: TimeZone,
+): { readonly from: string; readonly to: string } {
+  const tz = resolveTimeZone(timeZone);
+  const first = days[0];
+  const last = days.at(-1);
+  if (first === undefined || last === undefined) {
+    const today = todayKeyOf(tz);
+    const from = zonedWallClockToIso(today, 0, 0, tz);
+    const afterEnd = zonedWallClockToIso(addDays(today, 1), 0, 0, tz);
+    return { from, to: new Date(Date.parse(afterEnd) - 1).toISOString() };
+  }
+  const from = zonedWallClockToIso(first.key, 0, 0, tz);
+  const afterEnd = zonedWallClockToIso(addDays(last.key, 1), 0, 0, tz);
+  return { from, to: new Date(Date.parse(afterEnd) - 1).toISOString() };
+}
+
 export function rescheduleToDay(
   currentScheduledAt: string | null,
   targetDayKey: string,
@@ -226,6 +261,7 @@ export function rescheduleToDay(
   if (currentScheduledAt === null) {
     return zonedWallClockToIso(targetDayKey, defaultTime.hour, defaultTime.minute, tz);
   }
+  if (dayKeyOf(currentScheduledAt, tz) === targetDayKey) return currentScheduledAt;
   const parts = wallClockInZone(new Date(currentScheduledAt), tz);
   return zonedWallClockToIso(targetDayKey, parts.hour, parts.minute, tz);
 }

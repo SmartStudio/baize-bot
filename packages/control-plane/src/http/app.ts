@@ -9,6 +9,8 @@ import {
   BotId,
   BotListResponse,
   BotResponse,
+  CalendarDraftsQuery,
+  CalendarDraftsResponse,
   CreateAccountRequest,
   ComputerId,
   ComputerListResponse,
@@ -110,6 +112,7 @@ import { findApprovalId, listApprovals } from "../repo/approvals.js";
 import {
   approvePlan,
   decideDraft,
+  listCalendarDrafts,
   listDraftsForPage,
   listPlansForPage,
   rescheduleDraft,
@@ -247,6 +250,10 @@ const RESCHEDULE_REFUSAL: Record<NonSchedulableDraftStatus, string> = {
   returned: "这条草稿已退回，不能改期",
   failed: "这条草稿发布失败，不能改期",
 };
+const CANNOT_UNSCHEDULE_APPROVED = {
+  error: "已批准草稿不能取消定时，仅可改期到新时间，若需撤回请先退回草稿",
+} as const;
+const RESCHEDULE_CONFLICT = { error: "草稿排期已被更新，请确认最新排期后再改期" } as const;
 const NO_PLAN = { error: "没有这份计划" } as const;
 const NO_BOT = { error: "没有这个 Bot" } as const;
 /** 建、改名、复制、点存四条路撞的是同一个唯一索引，所以回的也是同一句话。 */
@@ -551,6 +558,19 @@ export function createApp(deps: AppDeps): Hono<Env> & { closeMcpClients(): Promi
     return c.json(AccountResponse.parse({ account: result.account }));
   });
 
+  app.get("/api/drafts/calendar", async (c) => {
+    const raw = Object.fromEntries(new URL(c.req.url).searchParams.entries());
+    const query = CalendarDraftsQuery.safeParse(raw);
+    if (!query.success) return c.json({ error: query.error.issues[0]?.message ?? "查询参数不合法" }, 400);
+    const ownerId = c.get("user").id;
+    const result = await listCalendarDrafts(db, ownerId, {
+      from: new Date(query.data.from),
+      to: new Date(query.data.to),
+      ...(query.data.groupId === undefined ? {} : { groupId: query.data.groupId }),
+    });
+    return c.json(CalendarDraftsResponse.parse(result));
+  });
+
   app.post("/api/drafts/:id", async (c) => {
     const id = DraftId.safeParse(c.req.param("id"));
     if (!id.success) return c.json(NO_DRAFT, 404);
@@ -573,9 +593,11 @@ export function createApp(deps: AppDeps): Hono<Env> & { closeMcpClients(): Promi
     const body = await readJson(c.req.raw, RescheduleDraftRequest);
     if (!body.ok) return c.json({ error: body.error }, 400);
     const ownerId = c.get("user").id;
-    const result = await rescheduleDraft(db, ownerId, id.data, body.value.scheduledAt);
+    const result = await rescheduleDraft(db, ownerId, id.data, body.value.scheduledAt, body.value.expectedScheduledAt);
     if (result.kind === "not_found") return c.json(NO_DRAFT, 404);
     if (result.kind === "not_schedulable") return c.json({ error: RESCHEDULE_REFUSAL[result.status] }, 409);
+    if (result.kind === "cannot_unschedule_approved") return c.json(CANNOT_UNSCHEDULE_APPROVED, 409);
+    if (result.kind === "conflict") return c.json(RESCHEDULE_CONFLICT, 409);
     hub.push(ownerId, { type: "draft_updated", draft: result.draft });
     return c.json(RescheduleDraftResponse.parse({ draft: result.draft }));
   });

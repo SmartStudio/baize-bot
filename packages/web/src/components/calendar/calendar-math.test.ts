@@ -3,11 +3,14 @@ import { Draft } from "@baize/shared";
 import {
   buildMonthDays,
   buildWeekDays,
+  calendarRangeBounds,
   calendarRangeLabel,
   clockTextInZone,
   dayKeyOf,
   groupDraftsByDay,
+  isUnchangedWallClock,
   rescheduleToDay,
+  sameInstant,
   shiftAnchor,
   todayKeyOf,
   zonedWallClockToIso,
@@ -138,5 +141,33 @@ describe("日历日期与时区计算", () => {
     const { byDay, unscheduled } = groupDraftsByDay([d1, d2, d3, d4], "Asia/Shanghai");
     expect(byDay.get("2026-09-22")?.map((item) => item.id)).toEqual(["d3", "d1", "d2"]);
     expect(unscheduled.map((item) => item.id)).toEqual(["d4"]);
+  });
+
+  it("夏令时回拨日第二次 01:30 保持墙钟未改与同天拖拽不回漂 1 小时", () => {
+    const second0130Utc = "2026-11-01T06:30:00.000Z";
+    expect(dayKeyOf(second0130Utc, "America/New_York")).toBe("2026-11-01");
+    expect(clockTextInZone(second0130Utc, "America/New_York")).toBe("01:30");
+    expect(isUnchangedWallClock(second0130Utc, "2026-11-01", "01:30", "America/New_York")).toBe(true);
+    expect(isUnchangedWallClock(second0130Utc, "2026-11-01", "02:30", "America/New_York")).toBe(false);
+    expect(rescheduleToDay(second0130Utc, "2026-11-01", "America/New_York")).toBe(second0130Utc);
+    expect(sameInstant(second0130Utc, "2026-11-01T06:30:00Z")).toBe(true);
+    expect(sameInstant(second0130Utc, "2026-11-01T05:30:00.000Z")).toBe(false);
+  });
+
+  it("calendarRangeBounds 按目标时区整天起止覆盖整段周月网格（含夏令时回拨日）", () => {
+    const shanghaiWeek = buildWeekDays("2026-09-22", "2026-09-22");
+    expect(calendarRangeBounds(shanghaiWeek, "Asia/Shanghai")).toEqual({
+      from: "2026-09-20T16:00:00.000Z",
+      to: "2026-09-27T15:59:59.999Z",
+    });
+
+    const dstWeek = buildWeekDays("2026-11-01", "2026-11-01");
+    const nyBounds = calendarRangeBounds(dstWeek, "America/New_York");
+    expect(nyBounds).toEqual({
+      from: "2026-10-26T04:00:00.000Z",
+      to: "2026-11-02T04:59:59.999Z",
+    });
+    expect(Date.parse("2026-11-01T06:30:00.000Z")).toBeGreaterThanOrEqual(Date.parse(nyBounds.from));
+    expect(Date.parse("2026-11-01T06:30:00.000Z")).toBeLessThanOrEqual(Date.parse(nyBounds.to));
   });
 });

@@ -16,12 +16,15 @@ import {
   isSchedulableDraftStatus,
   type Bot,
   type BotId,
+  type CalendarDraftsQuery,
+  type CalendarDraftsResponse,
   type Draft,
   type DraftId,
   type GroupId,
   type Message,
   type ProjectResponse,
   type ProjectTurn,
+  type RescheduleDraftRequest,
 } from "@baize/shared";
 import { ArchiveGroup } from "../components/ArchiveGroup.js";
 import { BotAvatar } from "../components/BotAvatar.js";
@@ -177,7 +180,12 @@ type Props = {
   cards: Cards;
   onSend: (groupId: GroupId, text: string) => Promise<void>;
   onDecide: PendingProps["onDecide"];
-  onRescheduleDraft: (draftId: DraftId, scheduledAt: string | null) => Promise<void>;
+  onRescheduleDraft: (draftId: DraftId, request: RescheduleDraftRequest) => Promise<void>;
+  onLoadCalendarDrafts: (
+    query: CalendarDraftsQuery,
+    signal: AbortSignal,
+  ) => Promise<CalendarDraftsResponse | undefined>;
+  calendarRefreshKey: number;
   onOpenGroup: (groupId: GroupId) => void;
   onArchive: (groupId: GroupId) => Promise<unknown>;
   onOpenAccounts: () => void;
@@ -193,6 +201,8 @@ export const ProjectPage = ({
   onSend,
   onDecide,
   onRescheduleDraft,
+  onLoadCalendarDrafts,
+  calendarRefreshKey,
   onOpenGroup,
   onArchive,
   onOpenAccounts,
@@ -497,8 +507,12 @@ export const ProjectPage = ({
                 {scheduleView === "calendar" ? (
                   <ContentCalendar
                     drafts={projectDrafts}
+                    liveDrafts={cards.content.drafts}
                     rescheduling={cards.content.rescheduling}
                     onReschedule={onRescheduleDraft}
+                    onLoadRange={onLoadCalendarDrafts}
+                    groupId={groupId}
+                    refreshKey={calendarRefreshKey}
                     onOpenGroup={onOpenGroup}
                   />
                 ) : (
@@ -527,8 +541,12 @@ export const ProjectPage = ({
                 {scheduleView === "calendar" ? (
                   <ContentCalendar
                     drafts={projectDrafts}
+                    liveDrafts={cards.content.drafts}
                     rescheduling={cards.content.rescheduling}
                     onReschedule={onRescheduleDraft}
+                    onLoadRange={onLoadCalendarDrafts}
+                    groupId={groupId}
+                    refreshKey={calendarRefreshKey}
                     onOpenGroup={onOpenGroup}
                   />
                 ) : data.next === null ? (

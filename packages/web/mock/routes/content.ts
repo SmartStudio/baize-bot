@@ -1,6 +1,8 @@
 import {
   AccountListResponse,
   ApprovePlanRequest,
+  CalendarDraftsQuery,
+  CalendarDraftsResponse,
   CreateAccountRequest,
   DecideDraftRequest,
   LoginAccountRequest,
@@ -15,6 +17,7 @@ import {
   connectOAuthAccount,
   createAccount,
   decideDraft,
+  listCalendarDrafts,
   loginAccount,
   rescheduleDraft,
   setAccountTier,
@@ -30,13 +33,21 @@ const pushBrandIfChanged = (push: Push, before: number | undefined): void => {
   if (brand.current !== null && brand.current.version !== before) push({ type: "brand_updated", brand: brand.current });
 };
 
-export const contentRoutes: Route = async ({ req, res, path, method, push }) => {
+export const contentRoutes: Route = async ({ req, res, url, path, method, push }) => {
+  if (method === "GET" && path === "/api/drafts/calendar") {
+    const raw = Object.fromEntries(url.searchParams.entries());
+    const parsed = CalendarDraftsQuery.safeParse(raw);
+    if (!parsed.success) send(res, 400, { error: parsed.error.issues[0]?.message ?? "查询参数不合法" });
+    else send(res, 200, CalendarDraftsResponse.parse(listCalendarDrafts(parsed.data)));
+    return true;
+  }
+
   const scheduleMatch = /^\/api\/drafts\/([^/]+)\/schedule$/.exec(path);
   if (scheduleMatch !== null && method === "PATCH") {
     const parsed = RescheduleDraftRequest.safeParse(await readBody(req));
     if (!parsed.success) send(res, 400, { error: parsed.error.issues[0]?.message ?? "请求体不合法" });
     else {
-      const outcome = rescheduleDraft(idOf(scheduleMatch), parsed.data.scheduledAt);
+      const outcome = rescheduleDraft(idOf(scheduleMatch), parsed.data.scheduledAt, parsed.data.expectedScheduledAt);
       if (!outcome.ok) send(res, outcome.status, { error: outcome.error });
       else {
         push({ type: "draft_updated", draft: outcome.value });

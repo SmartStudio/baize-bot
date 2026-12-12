@@ -118,7 +118,7 @@ test("拖拽改期保留当天时刻与已批状态，刷新后仍然持久", as
     (req) => req.url().endsWith("/api/drafts/draft_today_cal_wed/schedule") && req.method() === "PATCH",
   );
   await card.dragTo(targetDay);
-  expect((await patchRequest).postDataJSON()).toEqual({ scheduledAt: thu.iso });
+  expect((await patchRequest).postDataJSON()).toEqual({ scheduledAt: thu.iso, expectedScheduledAt: wed.iso });
 
   await expect(targetDay.locator(`[data-draft-id="draft_today_cal_wed"]`)).toBeVisible();
   await expect(targetDay).toContainText("20:00");
@@ -133,15 +133,25 @@ test("拖拽改期保留当天时刻与已批状态，刷新后仍然持久", as
   await expect(dayCell(page, thu.dayKey)).toContainText("已批");
 });
 
-test("键盘与表单改期及取消定时均能持久化，刷新后保持一致", async ({ page, request }) => {
-  const { mon, tue, fri } = await seedCrossPlatformWeek(request);
+test("键盘与表单改期及取消定时均能持久化，已批准草稿禁用取消定时并返回 409", async ({ page, request }) => {
+  const { mon, tue, wed, fri } = await seedCrossPlatformWeek(request);
   await login(page);
 
   await page.getByTestId("schedule-view-calendar").click();
   await draftCard(page, "draft_today_cal_mon").getByTestId("calendar-reschedule-trigger").click();
   const panel = page.getByTestId("calendar-reschedule-panel");
   await expect(panel).toBeVisible();
-  await expect(panel).toContainText("改期不会取消已批准状态");
+  await expect(panel).toContainText("改期不会取消已批准状态；已批草稿不可取消定时");
+  await expect(page.getByTestId("reschedule-clear")).toHaveCount(0);
+
+  const unscheduleApproved = await page.request.patch("/api/drafts/draft_today_cal_wed/schedule", {
+    data: { scheduledAt: null },
+  });
+  expect(unscheduleApproved.status()).toBe(409);
+  expect((await unscheduleApproved.json()) as { error: string }).toMatchObject({
+    error: expect.stringContaining("已批准草稿不能取消定时"),
+  });
+  await expect(dayCell(page, wed.dayKey).locator(`[data-draft-id="draft_today_cal_wed"]`)).toBeVisible();
 
   await page.getByTestId("reschedule-date").fill(tue.dayKey);
   await page.getByTestId("reschedule-time").fill("21:15");
@@ -154,6 +164,7 @@ test("键盘与表单改期及取消定时均能持久化，刷新后保持一�
   await expect(dayCell(page, mon.dayKey)).toHaveAttribute("data-empty", "true");
 
   await draftCard(page, "draft_today_cal_fri").getByTestId("calendar-reschedule-trigger").click();
+  await expect(page.getByTestId("reschedule-clear")).toBeVisible();
   await page.getByTestId("reschedule-clear").click();
   await expect(page.getByTestId("calendar-unscheduled")).toContainText("周五 GitHub 发布说明");
   await expect(dayCell(page, fri.dayKey)).toHaveAttribute("data-empty", "true");
@@ -261,6 +272,184 @@ test("项目页支持周月日历排期视图与改期持久", async ({ page, re
   await page.getByTestId("project-plan").getByTestId("schedule-view-calendar").click();
   await expect(dayCell(page, thu.dayKey).locator(`[data-draft-id="draft_today_proj_cal_1"]`)).toBeVisible();
   await expect(dayCell(page, thu.dayKey)).toContainText("14:20");
+});
+
+test("打开改期表单期间遇到并发改期会同步未改时刻并触发 409 冲突保护，二次确认后落库", async ({ page, request }) => {
+  const { mon } = await seedCrossPlatformWeek(request);
+  const mon11 = localWeekSlot(0, 11, 0);
+  const tue11 = localWeekSlot(1, 11, 0);
+  await login(page);
+
+  await page.getByTestId("schedule-view-calendar").click();
+  await draftCard(page, "draft_today_cal_mon").getByTestId("calendar-reschedule-trigger").click();
+  await expect(page.getByTestId("reschedule-time")).toHaveValue("10:00");
+
+  const concurrent = await page.request.patch("/api/drafts/draft_today_cal_mon/schedule", {
+    data: { scheduledAt: mon11.iso },
+  });
+  expect(concurrent.status()).toBe(200);
+
+  await expect(draftCard(page, "draft_today_cal_mon")).toHaveAttribute("data-scheduled-at", mon11.iso);
+  await expect(dayCell(page, mon.dayKey)).toContainText("11:00");
+  await expect(page.getByTestId("reschedule-time")).toHaveValue("11:00");
+  await expect(page.getByTestId("calendar-reschedule-stale")).toBeVisible();
+
+  await page.getByTestId("reschedule-date").fill(tue11.dayKey);
+
+  const stalePatchReq = page.waitForRequest(
+    (req) => req.url().endsWith("/api/drafts/draft_today_cal_mon/schedule") && req.method() === "PATCH",
+  );
+  const stalePatchRes = page.waitForResponse(
+    (res) => res.url().endsWith("/api/drafts/draft_today_cal_mon/schedule") && res.request().method() === "PATCH",
+  );
+  await page.getByTestId("reschedule-submit").click();
+
+  expect((await stalePatchReq).postDataJSON()).toEqual({
+    scheduledAt: tue11.iso,
+    expectedScheduledAt: mon.iso,
+  });
+  expect((await stalePatchRes).status()).toBe(409);
+
+  await expect(page.getByTestId("calendar-error")).toContainText("草稿排期已被更新，请确认最新排期后再改期");
+  await expect(page.getByTestId("calendar-reschedule-panel")).toBeVisible();
+  await expect(dayCell(page, mon.dayKey).locator(`[data-draft-id="draft_today_cal_mon"]`)).toBeVisible();
+  await expect(dayCell(page, mon.dayKey)).toContainText("11:00");
+  await expect(dayCell(page, tue11.dayKey)).toHaveAttribute("data-empty", "true");
+
+  const confirmPatchReq = page.waitForRequest(
+    (req) => req.url().endsWith("/api/drafts/draft_today_cal_mon/schedule") && req.method() === "PATCH",
+  );
+  const confirmPatchRes = page.waitForResponse(
+    (res) => res.url().endsWith("/api/drafts/draft_today_cal_mon/schedule") && res.request().method() === "PATCH",
+  );
+  await page.getByTestId("reschedule-submit").click();
+
+  expect((await confirmPatchReq).postDataJSON()).toEqual({
+    scheduledAt: tue11.iso,
+    expectedScheduledAt: mon11.iso,
+  });
+  expect((await confirmPatchRes).status()).toBe(200);
+
+  await expect(page.getByTestId("calendar-reschedule-panel")).toBeHidden();
+  await expect(dayCell(page, tue11.dayKey).locator(`[data-draft-id="draft_today_cal_mon"]`)).toBeVisible();
+  await expect(dayCell(page, tue11.dayKey)).toContainText("11:00");
+
+  await page.reload();
+  await page.getByTestId("schedule-view-calendar").click();
+  await expect(dayCell(page, tue11.dayKey).locator(`[data-draft-id="draft_today_cal_mon"]`)).toBeVisible();
+  await expect(dayCell(page, tue11.dayKey)).toContainText("11:00");
+});
+
+test("超过首页 20 条上限与项目 1 条上限的排期草稿在冷启动周月日历中完整显示，不误标为空档", async ({
+  page,
+  request,
+}) => {
+  const monSlots = Array.from({ length: 20 }, (_, index) => localWeekSlot(0, index, 0));
+  const tue = localWeekSlot(1, 10, 0);
+  const thu = localWeekSlot(3, 14, 0);
+  const fri = localWeekSlot(4, 16, 0);
+
+  const seedBatch1 = await request.post("/api/test/calendar/seed", {
+    data: {
+      clearExisting: true,
+      groupId: "grp_assistant",
+      drafts: monSlots.map((slot, index) => ({
+        id: `draft_cal_cap_${index + 1}`,
+        platform: index % 2 === 0 ? "x" : "xiaohongshu",
+        title: `周一占用排期 ${index + 1}`,
+        text: `周一批量排期正文 ${index + 1}`,
+        status: "approved",
+        scheduledAt: slot.iso,
+      })),
+    },
+  });
+  expect(seedBatch1.status()).toBe(201);
+
+  const seedBatch2 = await request.post("/api/test/calendar/seed", {
+    data: {
+      groupId: "grp_assistant",
+      drafts: [
+        {
+          id: "draft_cal_beyond_20",
+          platform: "github",
+          title: "周四超 20 上限独立草稿",
+          text: "这条排在周一 20 条之后，不应被首页截断成空档",
+          status: "approved",
+          scheduledAt: thu.iso,
+        },
+      ],
+    },
+  });
+  expect(seedBatch2.status()).toBe(201);
+
+  const seedProjectBatch = await request.post("/api/test/calendar/seed", {
+    data: {
+      groupId: "grp_order",
+      drafts: [
+        {
+          id: "draft_cal_proj_first",
+          platform: "x",
+          title: "项目第一条排期",
+          text: "项目最早的一条排期",
+          status: "approved",
+          scheduledAt: tue.iso,
+        },
+        {
+          id: "draft_cal_proj_second",
+          platform: "xiaohongshu",
+          title: "项目第二条超单条上限草稿",
+          text: "项目第二条独立排期，在项目页与首页日历都应可见",
+          status: "approved",
+          scheduledAt: fri.iso,
+        },
+      ],
+    },
+  });
+  expect(seedProjectBatch.status()).toBe(201);
+
+  const todayResPromise = page.waitForResponse((res) => res.url().endsWith("/api/today") && res.status() === 200);
+  await login(page);
+  const todayJson = (await (await todayResPromise).json()) as {
+    next: Array<{ kind: string; draft?: { id: string } }>;
+  };
+  expect(todayJson.next).toHaveLength(20);
+  expect(todayJson.next.some((item) => item.draft?.id === "draft_cal_beyond_20")).toBe(false);
+  expect(todayJson.next.some((item) => item.draft?.id === "draft_cal_proj_second")).toBe(false);
+
+  await page.getByTestId("schedule-view-calendar").click();
+  await expect(dayCell(page, thu.dayKey)).toHaveAttribute("data-empty", "false");
+  await expect(dayCell(page, thu.dayKey)).toContainText("周四超 20 上限独立草稿");
+  await expect(dayCell(page, fri.dayKey)).toHaveAttribute("data-empty", "false");
+  await expect(dayCell(page, fri.dayKey)).toContainText("项目第二条超单条上限草稿");
+
+  await page.getByTestId("calendar-mode-month").click();
+  await expect(dayCell(page, thu.dayKey)).toContainText("周四超 20 上限独立草稿");
+  await expect(dayCell(page, fri.dayKey)).toContainText("项目第二条超单条上限草稿");
+
+  await teamItem(page).click();
+  await expect(page.getByTestId("project-next")).toBeVisible();
+
+  const coldProjectResPromise = page.waitForResponse(
+    (res) => res.url().endsWith("/api/projects/grp_order") && res.status() === 200,
+  );
+  await page.reload();
+  const projectJson = (await (await coldProjectResPromise).json()) as {
+    next: { kind: string; draft?: { id: string } } | null;
+  };
+  expect(projectJson.next?.draft?.id).toBe("draft_cal_proj_first");
+
+  const projectNext = page.getByTestId("project-next");
+  await expect(projectNext).toBeVisible();
+  const projectCalPromise = page.waitForResponse(
+    (res) => res.url().includes("/api/drafts/calendar") && res.url().includes("groupId=grp_order"),
+  );
+  await projectNext.getByTestId("schedule-view-calendar").click();
+  expect((await projectCalPromise).status()).toBe(200);
+
+  await expect(projectNext.locator(`[data-draft-id="draft_cal_proj_first"]`)).toBeVisible();
+  await expect(projectNext.locator(`[data-draft-id="draft_cal_proj_second"]`)).toBeVisible();
+  await expect(dayCell(page, fri.dayKey)).toHaveAttribute("data-empty", "false");
+  await expect(projectNext.locator(`[data-draft-id="draft_cal_beyond_20"]`)).toHaveCount(0);
 });
 
 test("窄屏下周视图与月视图均不产生页面横向溢出", async ({ page, request }) => {

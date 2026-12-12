@@ -2,10 +2,10 @@ import { createHash } from "node:crypto";
 import {
   AccountId,
   BrowserPlatform,
+  CALENDAR_MAX_ITEMS,
   ComputerId,
   PUBLISH_ATTEMPT_MS,
   Publication,
-  SCHEDULABLE_DRAFT_STATUSES,
   UserId,
   isSchedulableDraftStatus,
   type Account,
@@ -36,6 +36,7 @@ import {
   and,
   asc,
   eq,
+  gte,
   inArray,
   isNotNull,
   isNull,
@@ -353,17 +354,26 @@ export async function decideDraft(
 export type RescheduleDraftResult =
   | { readonly kind: "ok"; readonly draft: Draft }
   | { readonly kind: "not_found" }
-  | { readonly kind: "not_schedulable"; readonly status: NonSchedulableDraftStatus };
+  | { readonly kind: "not_schedulable"; readonly status: NonSchedulableDraftStatus }
+  | { readonly kind: "cannot_unschedule_approved" }
+  | { readonly kind: "conflict" };
+
+function sameStoredTimestamp(stored: Date | null, expected: string | null): boolean {
+  if (stored === null && expected === null) return true;
+  if (stored === null || expected === null) return false;
+  return stored.getTime() === Date.parse(expected);
+}
 
 /**
  * 只改定时时刻，不动正文、内容哈希、批准指纹和审批状态。
- * 事务内 FOR UPDATE 行锁与 claimDueDrafts / decideDraft / editDraft 串行，防止抢发或退回后仍改期。
+ * 事务内 FOR UPDATE 行锁与 claimDueDrafts / decideDraft / editDraft 串行，防止抢发、已批误清空或陈旧表单覆盖并发改期。
  */
 export async function rescheduleDraft(
   db: Db,
   ownerId: UserId,
   draftId: DraftId,
   scheduledAt: string | null,
+  expectedScheduledAt?: string | null,
 ): Promise<RescheduleDraftResult> {
   return db.transaction(async (tx) => {
     const [current] = await tx
@@ -376,20 +386,47 @@ export async function rescheduleDraft(
     if (!isSchedulableDraftStatus(current.status)) {
       return { kind: "not_schedulable", status: current.status };
     }
+    if (current.status === "approved" && scheduledAt === null) {
+      return { kind: "cannot_unschedule_approved" };
+    }
+    if (expectedScheduledAt !== undefined && !sameStoredTimestamp(current.scheduledAt, expectedScheduledAt)) {
+      return { kind: "conflict" };
+    }
     const [row] = await tx
       .update(drafts)
       .set({ scheduledAt: scheduledAt === null ? null : new Date(scheduledAt) })
-      .where(
-        and(
-          eq(drafts.id, draftId),
-          eq(drafts.ownerId, ownerId),
-          inArray(drafts.status, [...SCHEDULABLE_DRAFT_STATUSES]),
-        ),
-      )
+      .where(and(eq(drafts.id, draftId), eq(drafts.ownerId, ownerId), eq(drafts.status, current.status)))
       .returning();
     if (row === undefined) return { kind: "not_found" };
     return { kind: "ok", draft: toDraft(row) };
   });
+}
+
+/** 按发布时间窗口返回排期草稿，供周月日历按可视范围拉取，不受首页/项目页截断条数限制。 */
+export async function listCalendarDrafts(
+  db: Db,
+  ownerId: UserId,
+  input: { readonly from: Date; readonly to: Date; readonly groupId?: GroupId },
+): Promise<{ readonly drafts: Draft[]; readonly truncated: boolean }> {
+  const rows = await db
+    .select()
+    .from(drafts)
+    .where(
+      and(
+        eq(drafts.ownerId, ownerId),
+        isNotNull(drafts.scheduledAt),
+        gte(drafts.scheduledAt, input.from),
+        lte(drafts.scheduledAt, input.to),
+        ne(drafts.status, "returned"),
+        input.groupId === undefined ? undefined : eq(drafts.groupId, input.groupId),
+      ),
+    )
+    .orderBy(asc(drafts.scheduledAt), asc(drafts.id))
+    .limit(CALENDAR_MAX_ITEMS + 1);
+  return {
+    drafts: rows.slice(0, CALENDAR_MAX_ITEMS).map(toDraft),
+    truncated: rows.length > CALENDAR_MAX_ITEMS,
+  };
 }
 
 async function approval(tx: Tx, current: DraftRow, via: PublishVia, content: DraftContent | undefined, now: Date) {

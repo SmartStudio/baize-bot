@@ -241,10 +241,51 @@ export type DecideDraftRequest = z.infer<typeof DecideDraftRequest>;
 export const DecideDraftResponse = z.object({ draft: Draft });
 
 // PATCH /api/drafts/:id/schedule 调整草稿定时或取消定时（null）。只改 scheduledAt，不动内容与审批指纹。
-export const RescheduleDraftRequest = z.object({ scheduledAt: Timestamp.nullable() }).strict();
+export const RescheduleDraftRequest = z
+  .object({
+    scheduledAt: Timestamp.nullable(),
+    expectedScheduledAt: Timestamp.nullable().optional(),
+  })
+  .strict();
 export type RescheduleDraftRequest = z.infer<typeof RescheduleDraftRequest>;
 export const RescheduleDraftResponse = z.object({ draft: Draft });
 export type RescheduleDraftResponse = z.infer<typeof RescheduleDraftResponse>;
+
+export const CALENDAR_MAX_RANGE_DAYS = 93;
+export const CALENDAR_MAX_ITEMS = 500;
+const CALENDAR_MAX_RANGE_MS = CALENDAR_MAX_RANGE_DAYS * 86_400_000;
+
+export const CalendarDraftsQuery = z
+  .object({
+    from: Timestamp,
+    to: Timestamp,
+    groupId: GroupId.optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    const fromMs = Date.parse(value.from);
+    const toMs = Date.parse(value.to);
+    if (toMs < fromMs) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["to"], message: "结束时间不能早于开始时间" });
+      return;
+    }
+    if (toMs - fromMs > CALENDAR_MAX_RANGE_MS) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["to"],
+        message: `日历查询跨度不能超过 ${CALENDAR_MAX_RANGE_DAYS} 天`,
+      });
+    }
+  });
+export type CalendarDraftsQuery = z.infer<typeof CalendarDraftsQuery>;
+
+export const CalendarDraftsResponse = z
+  .object({
+    drafts: z.array(Draft).max(CALENDAR_MAX_ITEMS),
+    truncated: z.boolean(),
+  })
+  .strict();
+export type CalendarDraftsResponse = z.infer<typeof CalendarDraftsResponse>;
 
 // POST /api/plans/:id/approve 一次批准整份计划。
 export const ApprovePlanRequest = z

@@ -765,9 +765,9 @@ export const todayOf = (): TodayResponse => {
     assistantGroupId: assistantGroupIdOf(),
     assistantLatest: assistantLatestOf(),
     pending: pendingOf(),
-    done,
+    done: done.slice(0, 20),
     running,
-    next,
+    next: next.slice(0, 20),
   });
 };
 

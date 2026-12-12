@@ -3,11 +3,14 @@ import { AtSign, BookOpen, CalendarClock, ChevronLeft, ChevronRight, Github, Gri
 import {
   isSchedulableDraftStatus,
   resolveTimeZone,
+  type CalendarDraftsQuery,
+  type CalendarDraftsResponse,
   type Draft,
   type DraftId,
   type DraftStatus,
   type GroupId,
   type Platform,
+  type RescheduleDraftRequest,
   type TimeZone,
 } from "@baize/shared";
 import { RequestFailed } from "../../api/client.js";
@@ -17,12 +20,15 @@ import {
   WEEKDAY_LABELS,
   buildMonthDays,
   buildWeekDays,
+  calendarRangeBounds,
   calendarRangeLabel,
   clockTextInZone,
   dayKeyOf,
   groupDraftsByDay,
+  isUnchangedWallClock,
   parseDayKey,
   rescheduleToDay,
+  sameInstant,
   shiftAnchor,
   todayKeyOf,
   zonedWallClockToIso,
@@ -77,14 +83,55 @@ function nearestScheduledDay(drafts: readonly Draft[], todayKey: string, timeZon
 
 type Props = {
   drafts: readonly Draft[];
+  liveDrafts?: Readonly<Record<DraftId, Draft>>;
   rescheduling: Partial<Record<DraftId, true>>;
-  onReschedule: (draftId: DraftId, scheduledAt: string | null) => Promise<void>;
+  onReschedule: (draftId: DraftId, request: RescheduleDraftRequest) => Promise<void>;
+  onLoadRange?: (query: CalendarDraftsQuery, signal: AbortSignal) => Promise<CalendarDraftsResponse | undefined>;
+  groupId?: GroupId;
+  refreshKey?: number;
   onOpenGroup?: (groupId: GroupId) => void;
   timeZone?: TimeZone;
   now?: Date;
 };
 
-export const ContentCalendar = ({ drafts, rescheduling, onReschedule, onOpenGroup, timeZone, now }: Props) => {
+function mergeCalendarDrafts(
+  rangeDrafts: readonly Draft[],
+  fallbackDrafts: readonly Draft[],
+  liveDrafts: Readonly<Record<DraftId, Draft>> | undefined,
+  groupId: GroupId | undefined,
+): Draft[] {
+  const seen = new Set<DraftId>();
+  const merged: Draft[] = [];
+  const push = (draft: Draft) => {
+    if (seen.has(draft.id)) return;
+    seen.add(draft.id);
+    const latest = liveDrafts?.[draft.id] ?? draft;
+    if (latest.status === "returned") return;
+    if (groupId !== undefined && latest.groupId !== groupId) return;
+    merged.push(latest);
+  };
+  for (const draft of rangeDrafts) push(draft);
+  for (const draft of fallbackDrafts) push(draft);
+  if (liveDrafts !== undefined) {
+    for (const draft of Object.values(liveDrafts)) {
+      if (draft.scheduledAt !== null) push(draft);
+    }
+  }
+  return merged;
+}
+
+export const ContentCalendar = ({
+  drafts,
+  liveDrafts,
+  rescheduling,
+  onReschedule,
+  onLoadRange,
+  groupId,
+  refreshKey,
+  onOpenGroup,
+  timeZone,
+  now,
+}: Props) => {
   const tz = resolveTimeZone(timeZone ?? browserTimeZone());
   const todayKey = todayKeyOf(tz, now);
   const [mode, setMode] = useState<CalendarMode>("week");
@@ -92,23 +139,68 @@ export const ContentCalendar = ({ drafts, rescheduling, onReschedule, onOpenGrou
   const [draggingId, setDraggingId] = useState<DraftId | null>(null);
   const [dropTargetDay, setDropTargetDay] = useState<string | null>(null);
   const [editingDraftId, setEditingDraftId] = useState<DraftId | null>(null);
-  const [editDate, setEditDate] = useState("");
-  const [editTime, setEditTime] = useState("20:00");
+  const [editorBaseScheduledAt, setEditorBaseScheduledAt] = useState<string | null>(null);
+  const [touchedDate, setTouchedDate] = useState<string | null>(null);
+  const [touchedTime, setTouchedTime] = useState<string | null>(null);
+  const [conflictPending, setConflictPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [rangeState, setRangeState] = useState<{
+    readonly key: string;
+    readonly drafts: readonly Draft[];
+    readonly truncated: boolean;
+  } | null>(null);
+  const [settledFetchKey, setSettledFetchKey] = useState<string | null>(null);
+  const [loadErrorState, setLoadErrorState] = useState<{ readonly key: string; readonly message: string } | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
+  const requestSeqRef = useRef(0);
   const dateInputRef = useRef<HTMLInputElement>(null);
+
+  const days = mode === "week" ? buildWeekDays(anchorKey, todayKey) : buildMonthDays(anchorKey, todayKey);
+  const { from, to } = calendarRangeBounds(days, tz);
+  const rangeKey = `${from}|${to}|${groupId ?? ""}`;
+  const fetchKey = `${rangeKey}|${refreshKey ?? 0}|${retryCount}`;
+
+  useEffect(() => {
+    if (onLoadRange === undefined) return;
+    const controller = new AbortController();
+    const seq = (requestSeqRef.current += 1);
+    const query: CalendarDraftsQuery = groupId === undefined ? { from, to } : { from, to, groupId };
+    onLoadRange(query, controller.signal)
+      .then((result) => {
+        if (controller.signal.aborted || requestSeqRef.current !== seq) return;
+        if (result !== undefined) {
+          setRangeState({ key: rangeKey, drafts: result.drafts, truncated: result.truncated });
+        }
+        setLoadErrorState(null);
+        setSettledFetchKey(fetchKey);
+      })
+      .catch((cause: unknown) => {
+        if (controller.signal.aborted || requestSeqRef.current !== seq) return;
+        setLoadErrorState({
+          key: fetchKey,
+          message: cause instanceof RequestFailed && cause.reason !== null ? cause.reason : "排期列表没取到，请重试",
+        });
+        setSettledFetchKey(fetchKey);
+      });
+    return () => controller.abort();
+  }, [onLoadRange, from, to, groupId, rangeKey, fetchKey]);
+
+  const loadingRange = onLoadRange !== undefined && settledFetchKey !== fetchKey;
+  const loadError = loadErrorState !== null && loadErrorState.key === fetchKey ? loadErrorState.message : null;
+  const activeRangeState = rangeState !== null && rangeState.key === rangeKey ? rangeState : null;
+  const mergedDrafts = mergeCalendarDrafts(activeRangeState?.drafts ?? [], drafts, liveDrafts, groupId);
 
   const activeEditingDraft =
     editingDraftId === null
       ? undefined
-      : drafts.find((draft) => draft.id === editingDraftId && isSchedulableDraftStatus(draft.status));
+      : mergedDrafts.find((draft) => draft.id === editingDraftId && isSchedulableDraftStatus(draft.status));
   const editingOpen = activeEditingDraft !== undefined;
 
   useEffect(() => {
     if (editingOpen) dateInputRef.current?.focus();
   }, [editingOpen, editingDraftId]);
 
-  const days = mode === "week" ? buildWeekDays(anchorKey, todayKey) : buildMonthDays(anchorKey, todayKey);
-  const { byDay, unscheduled } = groupDraftsByDay(drafts, tz);
+  const { byDay, unscheduled } = groupDraftsByDay(mergedDrafts, tz);
   const schedulableUnscheduled = unscheduled.filter((draft) => isSchedulableDraftStatus(draft.status));
 
   let inRangeCount = 0;
@@ -118,19 +210,23 @@ export const ContentCalendar = ({ drafts, rescheduling, onReschedule, onOpenGrou
     inRangeCount += count;
     if (count === 0 && (mode === "week" || day.inCurrentMonth)) emptyDaysCount += 1;
   }
-  const totalScheduledCount = drafts.filter((draft) => draft.scheduledAt !== null).length;
+  const totalScheduledCount = mergedDrafts.filter((draft) => draft.scheduledAt !== null).length;
   const outsideCount = Math.max(0, totalScheduledCount - inRangeCount);
-  const nearestDay = inRangeCount === 0 && outsideCount > 0 ? nearestScheduledDay(drafts, todayKey, tz) : null;
+  const nearestDay = inRangeCount === 0 && outsideCount > 0 ? nearestScheduledDay(mergedDrafts, todayKey, tz) : null;
 
-  const runReschedule = async (draftId: DraftId, nextScheduledAt: string | null): Promise<boolean> => {
-    if (rescheduling[draftId]) return false;
+  const runReschedule = async (
+    draftId: DraftId,
+    request: RescheduleDraftRequest,
+  ): Promise<{ readonly ok: true } | { readonly ok: false; readonly status: number | null }> => {
+    if (rescheduling[draftId]) return { ok: false, status: null };
     setError(null);
     try {
-      await onReschedule(draftId, nextScheduledAt);
-      return true;
+      await onReschedule(draftId, request);
+      return { ok: true };
     } catch (cause) {
+      const status = cause instanceof RequestFailed ? cause.status : null;
       setError(cause instanceof RequestFailed && cause.reason !== null ? cause.reason : "改期没成功，请重试");
-      return false;
+      return { ok: false, status };
     }
   };
 
@@ -138,13 +234,10 @@ export const ContentCalendar = ({ drafts, rescheduling, onReschedule, onOpenGrou
     if (!isSchedulableDraftStatus(draft.status) || rescheduling[draft.id]) return;
     setError(null);
     setEditingDraftId(draft.id);
-    if (draft.scheduledAt !== null) {
-      setEditDate(dayKeyOf(draft.scheduledAt, tz));
-      setEditTime(clockTextInZone(draft.scheduledAt, tz));
-    } else {
-      setEditDate(anchorKey);
-      setEditTime("20:00");
-    }
+    setEditorBaseScheduledAt(draft.scheduledAt);
+    setTouchedDate(null);
+    setTouchedTime(null);
+    setConflictPending(false);
   };
 
   const handleDropOnDay = (event: React.DragEvent<HTMLElement>, targetDayKey: string) => {
@@ -154,36 +247,95 @@ export const ContentCalendar = ({ drafts, rescheduling, onReschedule, onOpenGrou
     setDropTargetDay(null);
     setDraggingId(null);
     if (draftId === null) return;
-    const draft = drafts.find((item) => item.id === draftId);
+    const draft = mergedDrafts.find((item) => item.id === draftId);
     if (draft === undefined || !isSchedulableDraftStatus(draft.status) || rescheduling[draft.id]) return;
     const nextIso = rescheduleToDay(draft.scheduledAt, targetDayKey, tz);
-    if (nextIso === draft.scheduledAt) return;
-    void runReschedule(draft.id, nextIso).then((ok) => {
-      if (ok) setEditingDraftId((current) => (current === draft.id ? null : current));
+    if (sameInstant(nextIso, draft.scheduledAt)) return;
+    void runReschedule(draft.id, { scheduledAt: nextIso, expectedScheduledAt: draft.scheduledAt }).then((outcome) => {
+      if (outcome.ok) setEditingDraftId((current) => (current === draft.id ? null : current));
     });
   };
+
+  const defaultEditDate =
+    activeEditingDraft !== undefined && activeEditingDraft.scheduledAt !== null
+      ? dayKeyOf(activeEditingDraft.scheduledAt, tz)
+      : anchorKey;
+  const defaultEditTime =
+    activeEditingDraft !== undefined && activeEditingDraft.scheduledAt !== null
+      ? clockTextInZone(activeEditingDraft.scheduledAt, tz)
+      : "20:00";
+  const editDate = touchedDate ?? defaultEditDate;
+  const editTime = touchedTime ?? defaultEditTime;
+  const effectiveBaseScheduledAt =
+    conflictPending &&
+    activeEditingDraft !== undefined &&
+    !sameInstant(activeEditingDraft.scheduledAt, editorBaseScheduledAt)
+      ? activeEditingDraft.scheduledAt
+      : editorBaseScheduledAt;
 
   const parsedDate = parseDayKey(editDate);
   const parsedTime = parseTimeInput(editTime);
   const editingBusy = activeEditingDraft !== undefined && Boolean(rescheduling[activeEditingDraft.id]);
   const canSubmitEdit = activeEditingDraft !== undefined && parsedDate !== null && parsedTime !== null && !editingBusy;
+  const editorStale =
+    activeEditingDraft !== undefined && !sameInstant(activeEditingDraft.scheduledAt, effectiveBaseScheduledAt);
+
+  const settleEditorConflict = () => {
+    if (activeEditingDraft === undefined) return;
+    if (!sameInstant(activeEditingDraft.scheduledAt, effectiveBaseScheduledAt)) {
+      setEditorBaseScheduledAt(activeEditingDraft.scheduledAt);
+      setConflictPending(false);
+    } else {
+      setEditorBaseScheduledAt(effectiveBaseScheduledAt);
+      setConflictPending(true);
+    }
+  };
 
   const handleEditorSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (activeEditingDraft === undefined || parsedDate === null || parsedTime === null || editingBusy) return;
+    if (
+      sameInstant(activeEditingDraft.scheduledAt, effectiveBaseScheduledAt) &&
+      isUnchangedWallClock(activeEditingDraft.scheduledAt, editDate, editTime, tz)
+    ) {
+      setEditingDraftId(null);
+      setConflictPending(false);
+      return;
+    }
     const nextIso = zonedWallClockToIso(editDate, parsedTime.hour, parsedTime.minute, tz);
-    const ok = await runReschedule(activeEditingDraft.id, nextIso);
-    if (ok) setEditingDraftId(null);
+    const outcome = await runReschedule(activeEditingDraft.id, {
+      scheduledAt: nextIso,
+      expectedScheduledAt: effectiveBaseScheduledAt,
+    });
+    if (outcome.ok) {
+      setEditingDraftId(null);
+      setConflictPending(false);
+    } else if (outcome.status === 409) {
+      settleEditorConflict();
+    }
   };
 
   const handleClearSchedule = async () => {
-    if (activeEditingDraft === undefined || editingBusy) return;
-    const ok = await runReschedule(activeEditingDraft.id, null);
-    if (ok) setEditingDraftId(null);
+    if (activeEditingDraft === undefined || activeEditingDraft.status !== "pending" || editingBusy) return;
+    const outcome = await runReschedule(activeEditingDraft.id, {
+      scheduledAt: null,
+      expectedScheduledAt: effectiveBaseScheduledAt,
+    });
+    if (outcome.ok) {
+      setEditingDraftId(null);
+      setConflictPending(false);
+    } else if (outcome.status === 409) {
+      settleEditorConflict();
+    }
   };
 
   return (
-    <div className="calendar-root" data-testid="content-calendar" data-mode={mode}>
+    <div
+      className="calendar-root"
+      data-testid="content-calendar"
+      data-mode={mode}
+      data-loading={loadingRange ? "true" : "false"}
+    >
       <div className="calendar-toolbar" data-testid="calendar-toolbar">
         <div className="calendar-nav">
           <button
@@ -246,7 +398,9 @@ export const ContentCalendar = ({ drafts, rescheduling, onReschedule, onOpenGrou
       <div className="calendar-summary" data-testid="calendar-summary">
         <span>
           已排期 {inRangeCount} 条 · 空档 {emptyDaysCount} 天{outsideCount > 0 ? ` · 其他时段 ${outsideCount} 条` : ""}
+          {activeRangeState?.truncated ? " · 仅展示前 500 条" : ""}
         </span>
+        {loadingRange ? <span className="calendar-summary-status">加载中…</span> : null}
         {nearestDay === null ? null : (
           <button
             type="button"
@@ -258,6 +412,25 @@ export const ContentCalendar = ({ drafts, rescheduling, onReschedule, onOpenGrou
           </button>
         )}
       </div>
+
+      {loadError === null ? null : (
+        <div className="calendar-error" role="alert" data-testid="calendar-load-error">
+          <span>{loadError}</span>
+          <div className="calendar-error-actions">
+            <button type="button" className="ghost-button" onClick={() => setRetryCount((c) => c + 1)}>
+              重试
+            </button>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="关闭排期加载提示"
+              onClick={() => setLoadErrorState(null)}
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {error === null ? null : (
         <div className="calendar-error" role="alert" data-testid="calendar-error">
@@ -289,7 +462,12 @@ export const ContentCalendar = ({ drafts, rescheduling, onReschedule, onOpenGrou
               </span>
             </div>
             {activeEditingDraft.status === "approved" ? (
-              <small className="calendar-reschedule-note">改期不会取消已批准状态</small>
+              <small className="calendar-reschedule-note">改期不会取消已批准状态；已批草稿不可取消定时</small>
+            ) : null}
+            {editorStale ? (
+              <small className="calendar-reschedule-stale" data-testid="calendar-reschedule-stale">
+                排期已被同步更新，保存前请核对当前时间
+              </small>
             ) : null}
           </div>
           <form className="calendar-reschedule-form" onSubmit={(event) => void handleEditorSubmit(event)}>
@@ -302,7 +480,7 @@ export const ContentCalendar = ({ drafts, rescheduling, onReschedule, onOpenGrou
                 data-testid="reschedule-date"
                 value={editDate}
                 disabled={editingBusy}
-                onChange={(event) => setEditDate(event.target.value)}
+                onChange={(event) => setTouchedDate(event.target.value)}
               />
             </label>
             <label className="field calendar-reschedule-field">
@@ -313,7 +491,7 @@ export const ContentCalendar = ({ drafts, rescheduling, onReschedule, onOpenGrou
                 data-testid="reschedule-time"
                 value={editTime}
                 disabled={editingBusy}
-                onChange={(event) => setEditTime(event.target.value)}
+                onChange={(event) => setTouchedTime(event.target.value)}
               />
             </label>
             <div className="calendar-reschedule-actions">
@@ -325,7 +503,7 @@ export const ContentCalendar = ({ drafts, rescheduling, onReschedule, onOpenGrou
               >
                 {editingBusy ? "保存中…" : "保存改期"}
               </button>
-              {activeEditingDraft.scheduledAt === null ? null : (
+              {activeEditingDraft.scheduledAt !== null && activeEditingDraft.status === "pending" ? (
                 <button
                   type="button"
                   className="ghost-button"
@@ -335,7 +513,7 @@ export const ContentCalendar = ({ drafts, rescheduling, onReschedule, onOpenGrou
                 >
                   取消定时
                 </button>
-              )}
+              ) : null}
               <button
                 type="button"
                 className="ghost-button"
