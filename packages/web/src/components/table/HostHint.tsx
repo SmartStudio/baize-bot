@@ -1,13 +1,20 @@
-import { useState } from "react";
-import { Lightbulb, LoaderCircle } from "lucide-react";
-import type { PokerHandId, PokerTableView } from "@baize/shared";
+import { useState, type RefObject } from "react";
+import { Lightbulb, LoaderCircle, X } from "lucide-react";
+import type { Message, MessageId, PokerHandId, PokerTableView } from "@baize/shared";
 import { RequestFailed } from "../../api/client.js";
 import { useApp } from "../../state/app.js";
-import { hintStage, hintText } from "./table-side.js";
+import { hintStage, hintText, speakerOfMessage, textOfMessage } from "./table-side.js";
 import { useTableMessages } from "./use-table-messages.js";
 import "./table-side.css";
 
 type Hand = NonNullable<PokerTableView["hand"]>;
+
+export type HostHintJumpProps = {
+  readonly containerRef?: RefObject<HTMLElement> | undefined;
+  readonly highlightedId?: MessageId | null | undefined;
+  readonly jumpedMessage?: Message | null | undefined;
+  readonly onDismissJump?: (() => void) | undefined;
+};
 
 // 请求已经发出、回包也成功了，但表示「老白在看」的推送还没到：先按等待态画，别让按钮闪回来。
 type Asked = { handId: PokerHandId; seq: number };
@@ -22,7 +29,62 @@ const stillThisStreet = (remembered: Remembered | null, hand: Hand): remembered 
   hand.view.street !== "complete" &&
   !hand.view.events.slice(remembered.seq).some((event) => event.kind === "street");
 
-const HostHintView = ({ table, hand }: { table: PokerTableView; hand: Hand }) => {
+const JumpedHintCard = ({
+  table,
+  message,
+  highlighted,
+  onDismiss,
+}: {
+  table: PokerTableView;
+  message: Message;
+  highlighted: boolean;
+  onDismiss?: (() => void) | undefined;
+}) => {
+  const speaker = speakerOfMessage(message, table);
+  const bodyText = textOfMessage(message);
+  if (bodyText === null) return null;
+  return (
+    <div
+      className={`table-hint-card table-hint-jumped${highlighted ? " is-highlighted" : ""}`}
+      data-testid="hint-jump-card"
+      data-message-id={message.id}
+      data-highlighted={highlighted ? "true" : undefined}
+    >
+      <Lightbulb size={16} aria-hidden="true" />
+      <div className="table-hint-content">
+        <p className="table-hint-head">
+          <b>{speaker?.name ?? table.host.name}</b>
+          {message.visibleTo !== null ? (
+            <span className="table-hint-private" data-testid="hint-private">
+              仅你可见
+            </span>
+          ) : null}
+          {onDismiss === undefined ? null : (
+            <button
+              type="button"
+              className="link-button table-hint-dismiss"
+              data-testid="hint-jump-dismiss"
+              aria-label="关闭定位的建议"
+              onClick={onDismiss}
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          )}
+        </p>
+        <p className="table-hint-text">{bodyText}</p>
+      </div>
+    </div>
+  );
+};
+
+const HostHintView = ({
+  table,
+  hand,
+  containerRef,
+  highlightedId = null,
+  jumpedMessage = null,
+  onDismissJump,
+}: { table: PokerTableView; hand: Hand } & HostHintJumpProps) => {
   const { actions } = useApp();
   const { messages, history, retry } = useTableMessages(table.groupId);
   const [asked, setAsked] = useState<Asked | null>(null);
@@ -58,8 +120,26 @@ const HostHintView = ({ table, hand }: { table: PokerTableView; hand: Hand }) =>
     setRemembered({ handId: hand.id, seq, text });
   }
   const earlier = stage !== "done" && stillThisStreet(remembered, hand) ? remembered : null;
+  const activeHintId = table.hint?.messageId ?? null;
+  const activeCardHighlighted = stage === "done" && activeHintId !== null && activeHintId === highlightedId;
+  const showSeparateJumpedCard = jumpedMessage !== null && !(stage === "done" && activeHintId === jumpedMessage.id);
+
   return (
-    <section className="table-hint" data-testid="host-hint" data-stage={stage} data-hand={hand.number}>
+    <section
+      ref={containerRef}
+      className="table-hint"
+      data-testid="host-hint"
+      data-stage={stage}
+      data-hand={hand.number}
+    >
+      {showSeparateJumpedCard ? (
+        <JumpedHintCard
+          table={table}
+          message={jumpedMessage}
+          highlighted={jumpedMessage.id === highlightedId}
+          onDismiss={onDismissJump}
+        />
+      ) : null}
       {earlier === null ? null : (
         <div className="table-hint-card table-hint-earlier" data-testid="hint-earlier">
           <Lightbulb size={16} aria-hidden="true" />
@@ -94,7 +174,12 @@ const HostHintView = ({ table, hand }: { table: PokerTableView; hand: Hand }) =>
         </p>
       ) : null}
       {stage === "done" ? (
-        <div className="table-hint-card" data-testid="hint-card">
+        <div
+          className={`table-hint-card${activeCardHighlighted ? " is-highlighted" : ""}`}
+          data-testid="hint-card"
+          data-message-id={text !== null ? (activeHintId ?? undefined) : undefined}
+          data-highlighted={activeCardHighlighted ? "true" : undefined}
+        >
           <Lightbulb size={16} aria-hidden="true" />
           <div>
             <p className="table-hint-head">
@@ -127,5 +212,35 @@ const HostHintView = ({ table, hand }: { table: PokerTableView; hand: Hand }) =>
   );
 };
 
-export const HostHint = ({ table }: { table: PokerTableView | null }) =>
-  table === null || table.hand === null ? null : <HostHintView table={table} hand={table.hand} />;
+export const HostHint = ({
+  table,
+  containerRef,
+  highlightedId = null,
+  jumpedMessage = null,
+  onDismissJump,
+}: { table: PokerTableView | null } & HostHintJumpProps) => {
+  if (table === null) return null;
+  if (table.hand !== null) {
+    return (
+      <HostHintView
+        table={table}
+        hand={table.hand}
+        containerRef={containerRef}
+        highlightedId={highlightedId}
+        jumpedMessage={jumpedMessage}
+        onDismissJump={onDismissJump}
+      />
+    );
+  }
+  if (jumpedMessage === null) return null;
+  return (
+    <section ref={containerRef} className="table-hint" data-testid="host-hint" data-stage="none">
+      <JumpedHintCard
+        table={table}
+        message={jumpedMessage}
+        highlighted={jumpedMessage.id === highlightedId}
+        onDismiss={onDismissJump}
+      />
+    </section>
+  );
+};

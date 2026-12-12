@@ -61,4 +61,17 @@ describe("应用菜单", () => {
       expect(reconnect).toHaveBeenCalledTimes(1);
     }
   });
+
+  it("传入显示主窗口回调时展示对应标签，点击唤起窗口且不设内置 accelerator 抢占全局热键", () => {
+    const summonWindow = vi.fn();
+    const withShortcut = build({ summonWindow, summonShortcutLabel: "⌘⇧B" });
+    const rowWithLabel = withShortcut.item("显示主窗口（⌘⇧B）");
+    expect(rowWithLabel).toBeDefined();
+    expect(rowWithLabel?.accelerator).toBeUndefined();
+    rowWithLabel?.click?.({} as never, undefined, {} as never);
+    expect(summonWindow).toHaveBeenCalledTimes(1);
+
+    const withoutLabel = build({ summonWindow, summonShortcutLabel: null });
+    expect(withoutLabel.item("显示主窗口")).toBeDefined();
+  });
 });

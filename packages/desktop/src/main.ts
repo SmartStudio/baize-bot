@@ -6,6 +6,7 @@ import {
   app,
   BrowserWindow,
   dialog,
+  globalShortcut,
   ipcMain,
   Menu,
   nativeImage,
@@ -47,6 +48,7 @@ import {
   shouldRetryPush,
   type AgentState,
 } from "./agent-state.js";
+import { formatShortcutLabel, registerSummonShortcut, type SummonShortcutHandle } from "./global-shortcut.js";
 import { menuTemplate } from "./menu.js";
 import { normalizedOrigin } from "./origin.js";
 import { receiveServerPush, type DesktopNotice } from "./push.js";
@@ -82,6 +84,8 @@ let uiOrigin = "";
 let authHookInstalled = false;
 let settings: Settings = { controlOrigin: DEFAULT_CONTROL_ORIGIN };
 let updater: Updater | null = null;
+let summonShortcut: SummonShortcutHandle | null = null;
+let pendingCount = 0;
 let credentialsInvalidated = false;
 let invalidatingCredentials: Promise<void> | null = null;
 let localRotation: LocalRotation | null = null;
@@ -594,6 +598,16 @@ async function showUpgradeRequired(): Promise<void> {
   if (updater !== null && response === 0) updater.checkNow();
 }
 
+function summonShortcutLabel(): string | null {
+  return summonShortcut !== null && summonShortcut.registered ? formatShortcutLabel(summonShortcut.accelerator) : null;
+}
+
+function trayToolTip(count: number): string {
+  const base = count === 0 ? "白泽" : `白泽 · ${count} 件等你确认`;
+  const label = summonShortcutLabel();
+  return label === null ? base : `${base}（${label} 唤起）`;
+}
+
 async function refreshPending(session: Session): Promise<void> {
   try {
     const [botsResponse, groupsResponse] = await Promise.all([
@@ -604,9 +618,10 @@ async function refreshPending(session: Session): Promise<void> {
     const bots = BotListResponse.parse(await botsResponse.json());
     const groups = GroupListResponse.parse(await groupsResponse.json());
     const count = [...bots.items, ...groups.items].reduce((sum, item) => sum + item.pendingApprovals, 0);
+    pendingCount = count;
     const label = count === 0 ? "" : String(count);
     tray?.setTitle(label);
-    tray?.setToolTip(count === 0 ? "白泽" : `白泽 · ${count} 件等你确认`);
+    tray?.setToolTip(trayToolTip(count));
     if (process.platform === "darwin") app.dock?.setBadge(label);
     logLine(`pending-count ${count}`);
   } catch (error) {
@@ -660,6 +675,12 @@ function showNotice(notice: DesktopNotice): void {
   notification.on("click", () => openMainWindow(notice.groupId));
   notification.show();
   logLine(`native-notify ${notice.kind} ${notice.text}`);
+}
+
+function summonMainWindow(): void {
+  if (phase !== "running") return;
+  if (process.platform === "darwin") app.focus({ steal: true });
+  openMainWindow(null);
 }
 
 function openMainWindow(groupId: GroupId | null): void {
@@ -868,6 +889,8 @@ function installMenu(checkForUpdates: () => void): void {
         openSettings,
         agentStatus: agentState.status,
         reconnect: () => requestConnection(electronSession.defaultSession, MENU_CONNECT),
+        summonWindow: summonMainWindow,
+        summonShortcutLabel: summonShortcutLabel(),
       }),
     ),
   );
@@ -957,7 +980,15 @@ async function main(): Promise<void> {
   uiOrigin = uiServer.origin;
   const session = electronSession.defaultSession;
   tray = new Tray(trayImage());
-  tray.setToolTip("白泽");
+  summonShortcut = registerSummonShortcut({
+    registry: globalShortcut,
+    onTrigger: summonMainWindow,
+    log: logLine,
+  });
+  app.on("will-quit", () => {
+    summonShortcut?.dispose();
+  });
+  tray.setToolTip(trayToolTip(pendingCount));
   tray.on("click", () => (menubarWindow?.isVisible() ? menubarWindow.hide() : showMenubar()));
   const appUpdater = createAppUpdater();
   updater = appUpdater;
@@ -995,6 +1026,7 @@ app.on("before-quit", (event) => {
   event.preventDefault();
   if (phase === "quitting") return;
   phase = "quitting";
+  summonShortcut?.dispose();
   updater?.stop();
   stopPush();
   void stopAgent().finally(() => app.exit(0));

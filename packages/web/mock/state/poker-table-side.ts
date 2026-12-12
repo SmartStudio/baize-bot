@@ -1,14 +1,12 @@
 import { BotId, Message, MessageId, PokerPersona, Timestamp } from "@baize/shared";
 import { z } from "zod";
 import { readBody, send, type Route } from "../routes/http.js";
+import { assignMessageSeq } from "./messages.js";
 import { messagesByGroupId, nextSuffix } from "./store.js";
 import { pokerTableOf } from "./poker.js";
 
-// 牌桌右栏要两样 mock 本体没有的东西：牌桌群的消息历史（刷新后「牌桌上」和老白的建议从这里回来），
-// 和一个往牌桌群里塞任意几条话的口子（顺序、溢出、署名这几类用例要造本体不会自己产生的话）。
-// 牌桌没有对应的 Group，通用的群消息路由会回 404，所以历史由这里接。
-
-const MESSAGES_PATH = /^\/api\/groups\/([^/]+)\/messages$/;
+// 往牌桌群里塞任意几条话的口子（顺序、溢出、署名这几类用例要造本体不会自己产生的话）。
+// 牌桌消息历史统一走 routes/groups.ts，避免重复实现并共用 around/after 分页和 visibleTo 过滤。
 
 const Line = z
   .object({
@@ -23,28 +21,7 @@ const SayRequest = z.object({ groupId: z.string().min(1), lines: z.array(Line).m
 // 和 state/poker.ts 的 botIdOf 同一个写法：牌友的 botId 是 bot_poker_ 加人设名。
 const botIdOf = (persona: PokerPersona): BotId => BotId.parse(`bot_poker_${persona}`);
 
-export const tableSideRoutes: Route = async ({ req, res, path, method, url, push }) => {
-  const listed = MESSAGES_PATH.exec(path);
-  if (listed !== null && method === "GET") {
-    const groupId = decodeURIComponent(listed[1] ?? "");
-    if (pokerTableOf(groupId) === null) return false;
-    const all = messagesByGroupId.get(groupId) ?? [];
-    const before = url.searchParams.get("before");
-    const end = before === null ? all.length : all.findIndex((message) => message.id === before);
-    const limit = Number(url.searchParams.get("limit") ?? 50);
-    const start = Math.max(0, (end < 0 ? all.length : end) - limit);
-    send(res, 200, {
-      messages: all.slice(start, end < 0 ? all.length : end),
-      hasMore: start > 0,
-      approvals: [],
-      handoffs: [],
-      drafts: [],
-      plans: [],
-      publications: [],
-    });
-    return true;
-  }
-
+export const tableSideRoutes: Route = async ({ req, res, path, method, push }) => {
   if (path === "/api/poker/test/side/say" && method === "POST") {
     const parsed = SayRequest.safeParse(await readBody(req));
     if (!parsed.success) {
@@ -71,6 +48,7 @@ export const tableSideRoutes: Route = async ({ req, res, path, method, url, push
         visibleTo: line.private === true ? [{ kind: "user" }] : null,
       });
       list.push(message);
+      assignMessageSeq(message.id);
       push({ type: "message", message });
     }
     send(res, 200, { said: lines.length });

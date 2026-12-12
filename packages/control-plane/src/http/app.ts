@@ -49,6 +49,8 @@ import {
   MessageId,
   MessageListResponse,
   MessageResponse,
+  MessageSearchQuery,
+  MessageSearchResponse,
   PairLocalComputerRequest,
   PairLocalConflictResponse,
   ProjectResponse,
@@ -113,7 +115,13 @@ import { deleteGrant, listGrants } from "../repo/grants.js";
 import { createGroup, findGroup, listGroups } from "../repo/groups.js";
 import { archiveGroup } from "../repo/archive-group.js";
 import { findLiveGroupId } from "../repo/live-groups.js";
-import { appendMessageIfGroupAlive, findOwnedMessage, listGroupBots, listMessages } from "../repo/messages.js";
+import {
+  appendMessageIfGroupAlive,
+  findOwnedMessage,
+  listGroupBots,
+  listMessages,
+  searchMessages,
+} from "../repo/messages.js";
 import { SESSION_COOKIE, createSession, deleteSession, userForSession } from "../repo/sessions.js";
 import {
   createRoutine,
@@ -872,6 +880,16 @@ export function createApp(deps: AppDeps): Hono<Env> & { closeMcpClients(): Promi
     return c.json(SkillResponse.parse({ skill }), 201);
   });
 
+  app.get("/api/messages/search", async (c) => {
+    const query = MessageSearchQuery.safeParse({
+      q: c.req.query("q"),
+      limit: c.req.query("limit"),
+    });
+    if (!query.success) return c.json({ error: "搜索参数不合法" }, 400);
+    const items = await searchMessages(db, c.get("user").id, { kind: "user" }, query.data.q, query.data.limit);
+    return c.json(MessageSearchResponse.parse({ items }));
+  });
+
   app.get("/api/messages/:id", async (c) => {
     const messageId = MessageId.safeParse(c.req.param("id"));
     if (!messageId.success) return c.json(NOT_FOUND, 404);
@@ -1024,6 +1042,8 @@ export function createApp(deps: AppDeps): Hono<Env> & { closeMcpClients(): Promi
 
     const query = MessageQuery.safeParse({
       before: c.req.query("before"),
+      after: c.req.query("after"),
+      around: c.req.query("around"),
       limit: c.req.query("limit"),
     });
     if (!query.success) return c.json({ error: "查询参数不合法" }, 400);
@@ -1034,6 +1054,8 @@ export function createApp(deps: AppDeps): Hono<Env> & { closeMcpClients(): Promi
       { kind: "user" },
       {
         before: query.data.before,
+        after: query.data.after,
+        around: query.data.around,
         limit: query.data.limit,
       },
     );
@@ -1184,10 +1206,16 @@ function badCron(triggers: readonly CronCheckTrigger[], timezone: string): strin
   return null;
 }
 
-const MessageQuery = z.object({
-  before: MessageId.optional(),
-  limit: z.coerce.number().int().positive().optional(),
-});
+const MessageQuery = z
+  .object({
+    before: MessageId.optional(),
+    after: MessageId.optional(),
+    around: MessageId.optional(),
+    limit: z.coerce.number().int().positive().optional(),
+  })
+  .refine((value) => [value.before, value.after, value.around].filter((cursor) => cursor !== undefined).length <= 1, {
+    message: "before、after 和 around 不能同时使用",
+  });
 
 type ReadResult<T> = { ok: true; value: T } | { ok: false; error: string };
 

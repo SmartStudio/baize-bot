@@ -21,6 +21,7 @@ import { LiveHost } from "../live/LiveHost.js";
 import { QuickSwitch } from "../components/QuickSwitch.js";
 import { RestoreFocus } from "../components/RestoreFocus.js";
 import { ShortcutSheet } from "../components/ShortcutSheet.js";
+import { messageJumpState } from "../components/messageJump.js";
 import { shortcutOf, type Shortcut } from "../components/shortcuts.js";
 import { switchItems } from "../components/switchItems.js";
 import { shownLive } from "../state/live.js";
@@ -474,6 +475,7 @@ export const MainWindow = () => {
             edge={ready.messageEdges[conversation.groupId]}
             older={ready.loads[`older:${conversation.groupId}`] ?? "idle"}
             onLoadOlder={actions.loadOlderMessages}
+            onLoadWindow={actions.loadMessagesWindow}
             lookup={lookup}
             approvals={ready.approvals}
             handoffs={ready.handoffs}
@@ -499,6 +501,7 @@ export const MainWindow = () => {
             onOpenTask={() => setTaskOpenFor(groupId)}
             computerChoices={computerChoices}
             botPanelOpen={botPanelShown}
+            liveOpen={live !== null}
             onToggleBotPanel={() => {
               // 主动要看设置，就把占着右栏的检查器让出来。
               if (!botPanelShown) setInspectedTool(null);
@@ -510,6 +513,7 @@ export const MainWindow = () => {
             groupId={tableOpen}
             title={projectNames[tableOpen] ?? null}
             table={pokerTableOf(ready, tableOpen) ?? null}
+            liveOpen={live !== null}
           />
         ) : projectOpen !== null && pokerTable !== undefined ? (
           <PokerProjectPage
@@ -672,6 +676,16 @@ export const MainWindow = () => {
                 setQuick("none");
                 setOverlay("none");
                 navigate(item.path);
+              }}
+              onSearchMessages={actions.searchMessages}
+              onPickMessage={(hit) => {
+                setQuick("none");
+                setOverlay("none");
+                const target = ready.conversations.find((item) => item.groupId === hit.groupId);
+                const isPoker =
+                  (target?.kind === "team" && target.poker) || pokerTableOf(ready, hit.groupId) !== undefined;
+                const path = pathOf({ kind: isPoker ? "table" : "group", groupId: hit.groupId });
+                navigate(path, { state: messageJumpState(hit.messageId) });
               }}
               onClose={() => setQuick("none")}
             />

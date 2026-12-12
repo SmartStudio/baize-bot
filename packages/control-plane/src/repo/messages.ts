@@ -1,26 +1,33 @@
 import { createHash } from "node:crypto";
 import {
+  MESSAGE_SEARCH_DEFAULT_LIMIT,
+  MESSAGE_SEARCH_MAX_LIMIT,
   MessageId,
+  MessageSearchHit,
   BotId,
+  buildSearchSnippet,
+  escapeLikePattern,
   type BotRole,
   type GroupId,
   type Message,
   type MessageBody,
+  type MessageSearchSender,
   type RunId,
   type UserId,
   type Viewer,
 } from "@baize/shared";
-import { and, asc, desc, eq, inArray, isNull, lt, max, ne, notExists, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, lt, lte, max, ne, notExists, notInArray, or, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import type { Db } from "../db/client.js";
-import { bots, groupMembers, groups, messages, runs } from "../db/schema.js";
+import { bots, groupMembers, groups, messages, runs, tasks } from "../db/schema.js";
 import { newId } from "../ids.js";
-import { groupIsLive } from "./live-groups.js";
+import { TABLE_ROLES, groupIsLive } from "./live-groups.js";
 import { toMessage } from "./rows.js";
 
 export const DEFAULT_MESSAGE_LIMIT = 50;
 export const MAX_MESSAGE_LIMIT = 200;
 
-export type MessagePage = { readonly messages: Message[]; readonly hasMore: boolean };
+export type MessagePage = { readonly messages: Message[]; readonly hasMore: boolean; readonly hasNewer?: boolean };
 
 /** `db.transaction` 回调里那个句柄。写一条消息在事务内外是同一件事，收哪个由调用方定。 */
 export type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
@@ -46,19 +53,81 @@ export async function listMessages(
   db: Db,
   groupId: string,
   viewer: Viewer,
-  options: { readonly before?: MessageId | undefined; readonly limit?: number | undefined },
+  options: {
+    readonly before?: MessageId | undefined;
+    readonly after?: MessageId | undefined;
+    readonly around?: MessageId | undefined;
+    readonly limit?: number | undefined;
+  },
 ): Promise<ListMessagesResult> {
   const limit = Math.min(options.limit ?? DEFAULT_MESSAGE_LIMIT, MAX_MESSAGE_LIMIT);
 
-  let beforeSeq: number | null = null;
-  if (options.before !== undefined) {
+  async function cursorSeqOf(cursorId: MessageId): Promise<number | null> {
     const [cursor] = await db
       .select({ seq: messages.seq })
       .from(messages)
-      .where(and(eq(messages.id, options.before), eq(messages.groupId, groupId), messageVisibleTo(viewer)))
+      .where(and(eq(messages.id, cursorId), eq(messages.groupId, groupId), messageVisibleTo(viewer)))
       .limit(1);
-    if (cursor === undefined) return { kind: "unknown_cursor" };
-    beforeSeq = cursor.seq;
+    return cursor?.seq ?? null;
+  }
+
+  if (options.around !== undefined) {
+    const cursorSeq = await cursorSeqOf(options.around);
+    if (cursorSeq === null) return { kind: "unknown_cursor" };
+    const olderLimit = Math.max(1, Math.ceil(limit / 2));
+    const olderRows = await db
+      .select()
+      .from(messages)
+      .where(and(eq(messages.groupId, groupId), lte(messages.seq, cursorSeq), messageVisibleTo(viewer)))
+      .orderBy(desc(messages.seq))
+      .limit(olderLimit + 1);
+    const hasMore = olderRows.length > olderLimit;
+    const olderSlice = olderRows.slice(0, olderLimit).toReversed();
+
+    const newerLimit = Math.max(0, limit - olderSlice.length);
+    const newerRows = await db
+      .select()
+      .from(messages)
+      .where(and(eq(messages.groupId, groupId), gt(messages.seq, cursorSeq), messageVisibleTo(viewer)))
+      .orderBy(asc(messages.seq))
+      .limit(newerLimit + 1);
+    const hasNewer = newerRows.length > newerLimit;
+    const newerSlice = newerRows.slice(0, newerLimit);
+
+    return {
+      kind: "ok",
+      page: {
+        messages: [...olderSlice, ...newerSlice].map(toMessage),
+        hasMore,
+        hasNewer,
+      },
+    };
+  }
+
+  if (options.after !== undefined) {
+    const cursorSeq = await cursorSeqOf(options.after);
+    if (cursorSeq === null) return { kind: "unknown_cursor" };
+    const rows = await db
+      .select()
+      .from(messages)
+      .where(and(eq(messages.groupId, groupId), gt(messages.seq, cursorSeq), messageVisibleTo(viewer)))
+      .orderBy(asc(messages.seq))
+      .limit(limit + 1);
+    const hasNewer = rows.length > limit;
+    return {
+      kind: "ok",
+      page: {
+        messages: rows.slice(0, limit).map(toMessage),
+        hasMore: true,
+        hasNewer,
+      },
+    };
+  }
+
+  let beforeSeq: number | null = null;
+  if (options.before !== undefined) {
+    beforeSeq = await cursorSeqOf(options.before);
+    if (beforeSeq === null) return { kind: "unknown_cursor" };
   }
 
   const where =
@@ -389,4 +458,75 @@ export async function listGroupBots(db: Db, groupId: string): Promise<GroupBot[]
     .where(eq(groupMembers.groupId, groupId))
     .orderBy(asc(groupMembers.position));
   return rows.map((row) => ({ ...row, id: BotId.parse(row.id) }));
+}
+
+/**
+ * 在归属人活着的群里按查看者可见范围全文搜索可读消息正文（user / bot / system）。
+ * 已解散群、成员删光的空群、牌桌预置角色单聊和 visibleTo 不含 viewer 的消息都不会返回。
+ */
+export async function searchMessages(
+  db: Db,
+  ownerId: UserId,
+  viewer: Viewer,
+  query: string,
+  limit = MESSAGE_SEARCH_DEFAULT_LIMIT,
+): Promise<MessageSearchHit[]> {
+  const trimmed = query.trim();
+  if (trimmed.length === 0) return [];
+  const boundedLimit = Math.min(Math.max(1, Math.floor(limit)), MESSAGE_SEARCH_MAX_LIMIT);
+  const pattern = `%${escapeLikePattern(trimmed)}%`;
+  const soloBot = alias(bots, "solo_bot");
+  const senderBot = alias(bots, "sender_bot");
+
+  const rows = await db
+    .select({
+      message: messages,
+      soloBotId: groups.soloBotId,
+      taskTitle: tasks.title,
+      soloBotName: soloBot.name,
+      senderBotName: senderBot.name,
+    })
+    .from(messages)
+    .innerJoin(groups, eq(groups.id, messages.groupId))
+    .innerJoin(tasks, eq(tasks.groupId, groups.id))
+    .leftJoin(soloBot, eq(soloBot.id, groups.soloBotId))
+    .leftJoin(senderBot, sql`${senderBot.id} = ${messages.body} ->> 'botId' AND ${messages.body} ->> 'kind' = 'bot'`)
+    .where(
+      and(
+        eq(groups.ownerId, ownerId),
+        groupIsLive(db),
+        or(isNull(groups.soloBotId), notInArray(soloBot.role, [...TABLE_ROLES])),
+        messageVisibleTo(viewer),
+        sql`${messages.body} ->> 'kind' IN ('user', 'bot', 'system')`,
+        sql`(${messages.body} ->> 'text') ILIKE ${pattern} ESCAPE '\\'`,
+      ),
+    )
+    .orderBy(desc(messages.seq))
+    .limit(boundedLimit);
+
+  return rows.map((row) => {
+    const message = toMessage(row.message);
+    const body = message.body;
+    if (body.kind !== "user" && body.kind !== "bot" && body.kind !== "system") {
+      throw new Error(`未预期的搜索消息类型：${body.kind}`);
+    }
+    const sender: MessageSearchSender =
+      body.kind === "user"
+        ? { kind: "user" }
+        : body.kind === "system"
+          ? { kind: "system" }
+          : { kind: "bot", botId: body.botId, name: row.senderBotName };
+    const groupKind = row.soloBotId === null ? "team" : "solo";
+    const groupName = row.soloBotId === null ? row.taskTitle : (row.soloBotName ?? row.taskTitle);
+    return MessageSearchHit.parse({
+      messageId: message.id,
+      seq: row.message.seq,
+      groupId: message.groupId,
+      groupKind,
+      groupName,
+      sender,
+      snippet: buildSearchSnippet(body.text, trimmed),
+      createdAt: message.createdAt,
+    });
+  });
 }

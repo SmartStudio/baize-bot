@@ -3,9 +3,14 @@ import {
   BotId,
   CreateGroupRequest,
   DecideApprovalRequest,
+  MessageSearchHit,
+  MessageSearchQuery,
+  MessageSearchResponse,
+  buildSearchSnippet,
   metricKeyOf,
   SendMessageRequest,
   UpdateTaskRequest,
+  type MessageSearchSender,
   type ProjectGoal,
   type TopicTask,
 } from "@baize/shared";
@@ -14,6 +19,7 @@ import {
   approvals,
   approvalsIn,
   assignTask,
+  bots,
   createGroup,
   groups,
   grants,
@@ -27,11 +33,13 @@ import {
   messagesByGroupId,
   pendingApprovalsOf,
   pendingHandoffsOf,
+  pokerBotName,
   pokerTables,
   respondersOf,
   canGrant,
   contentIn,
   currentGeneration,
+  seqOfMessage,
   settleApproval,
   settleLatestPending,
   streamBotReply,
@@ -120,6 +128,64 @@ export const groupRoutes: Route = async ({ req, res, url, path, method, push }) 
     return true;
   }
 
+  if (path === "/api/messages/search" && method === "GET") {
+    const parsed = MessageSearchQuery.safeParse({
+      q: url.searchParams.get("q") ?? undefined,
+      limit: url.searchParams.get("limit") ?? undefined,
+    });
+    if (!parsed.success) {
+      send(res, 400, { error: "搜索参数不合法" });
+      return true;
+    }
+    const { q, limit } = parsed.data;
+    const needle = q.toLocaleLowerCase();
+    const hits: MessageSearchHit[] = [];
+    for (const group of groups.values()) {
+      let groupName: string;
+      if (group.kind === "solo") {
+        const bot = bots.get(group.botIds[0]);
+        if (bot === undefined || bot.role === "player" || bot.role === "host") continue;
+        groupName = bot.name;
+      } else {
+        const hasLiveMember = pokerTables.has(group.id) || group.botIds.some((id) => bots.has(id));
+        const task = tasks.get(group.taskId);
+        if (!hasLiveMember || task === undefined) continue;
+        groupName = task.title;
+      }
+      for (const message of messagesByGroupId.get(group.id) ?? []) {
+        if (message.visibleTo !== null && !message.visibleTo.some((viewer) => viewer.kind === "user")) continue;
+        const { body } = message;
+        if (body.kind !== "user" && body.kind !== "bot" && body.kind !== "system") continue;
+        if (!body.text.toLocaleLowerCase().includes(needle)) continue;
+        const sender: MessageSearchSender =
+          body.kind === "user"
+            ? { kind: "user" }
+            : body.kind === "system"
+              ? { kind: "system" }
+              : {
+                  kind: "bot",
+                  botId: body.botId,
+                  name: bots.get(body.botId)?.name ?? pokerBotName(body.botId),
+                };
+        hits.push(
+          MessageSearchHit.parse({
+            messageId: message.id,
+            seq: seqOfMessage(message.id),
+            groupId: message.groupId,
+            groupKind: group.kind,
+            groupName,
+            sender,
+            snippet: buildSearchSnippet(body.text, q),
+            createdAt: message.createdAt,
+          }),
+        );
+      }
+    }
+    hits.sort((left, right) => right.seq - left.seq);
+    send(res, 200, MessageSearchResponse.parse({ items: hits.slice(0, limit) }));
+    return true;
+  }
+
   const messageMatch = /^\/api\/messages\/([^/]+)$/.exec(path);
   if (messageMatch !== null && method === "GET") {
     const messageId = decodeURIComponent(messageMatch[1] ?? "");
@@ -155,23 +221,68 @@ export const groupRoutes: Route = async ({ req, res, url, path, method, push }) 
     if (rawGroupId === undefined) send(res, 404, { error: "没有这个群" });
     else {
       const groupId = decodeURIComponent(rawGroupId);
-      if (!groups.has(groupId)) send(res, 404, { error: "没有这个群" });
+      if (!groups.has(groupId) && !pokerTables.has(groupId)) send(res, 404, { error: "没有这个群" });
       else if (method === "GET") {
-        const all = messagesByGroupId.get(groupId) ?? [];
+        const all = (messagesByGroupId.get(groupId) ?? []).filter(
+          (message) => message.visibleTo === null || message.visibleTo.some((viewer) => viewer.kind === "user"),
+        );
         const before = url.searchParams.get("before");
-        const end = before === null ? all.length : all.findIndex((message) => message.id === before);
-        const limit = Math.min(Number(url.searchParams.get("limit") ?? 50), 200);
-        const start = Math.max(0, end - limit);
-        const page = all.slice(start, end);
-        if (end < 0) send(res, 404, { error: "没有这条消息" });
-        else
-          send(res, 200, {
-            messages: page,
-            hasMore: start > 0,
-            approvals: approvalsIn(page),
-            handoffs: handoffsIn(page),
-            ...contentIn(page),
-          });
+        const after = url.searchParams.get("after");
+        const around = url.searchParams.get("around");
+        if ([before, after, around].filter((cursor) => cursor !== null).length > 1) {
+          send(res, 400, { error: "before、after 和 around 不能同时使用" });
+          return true;
+        }
+        const limit = Math.max(1, Math.min(Number(url.searchParams.get("limit") ?? 50), 200));
+        if (around !== null) {
+          const at = all.findIndex((message) => message.id === around);
+          if (at < 0) send(res, 404, { error: "没有这条消息" });
+          else {
+            const olderLimit = Math.max(1, Math.ceil(limit / 2));
+            const start = Math.max(0, at - olderLimit + 1);
+            const olderCount = at - start + 1;
+            const newerLimit = Math.max(0, limit - olderCount);
+            const end = Math.min(all.length, at + 1 + newerLimit);
+            const page = all.slice(start, end);
+            send(res, 200, {
+              messages: page,
+              hasMore: start > 0,
+              hasNewer: end < all.length,
+              approvals: approvalsIn(page),
+              handoffs: handoffsIn(page),
+              ...contentIn(page),
+            });
+          }
+        } else if (after !== null) {
+          const at = all.findIndex((message) => message.id === after);
+          if (at < 0) send(res, 404, { error: "没有这条消息" });
+          else {
+            const start = at + 1;
+            const end = Math.min(all.length, start + limit);
+            const page = all.slice(start, end);
+            send(res, 200, {
+              messages: page,
+              hasMore: true,
+              hasNewer: end < all.length,
+              approvals: approvalsIn(page),
+              handoffs: handoffsIn(page),
+              ...contentIn(page),
+            });
+          }
+        } else {
+          const end = before === null ? all.length : all.findIndex((message) => message.id === before);
+          const start = Math.max(0, end - limit);
+          const page = all.slice(start, end);
+          if (end < 0) send(res, 404, { error: "没有这条消息" });
+          else
+            send(res, 200, {
+              messages: page,
+              hasMore: start > 0,
+              approvals: approvalsIn(page),
+              handoffs: handoffsIn(page),
+              ...contentIn(page),
+            });
+        }
       } else if (method === "POST") {
         const parsed = SendMessageRequest.safeParse(await readBody(req));
         if (!parsed.success) send(res, 400, { error: "消息不能为空" });

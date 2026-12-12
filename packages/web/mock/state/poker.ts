@@ -19,6 +19,7 @@ import {
   type ServerPush,
   type Viewer,
 } from "@baize/shared";
+import { assignMessageSeq } from "./messages.js";
 import { currentGeneration, messagesByGroupId, nextSuffix, user } from "./store.js";
 
 // 牌桌的 mock：一手固定的剧本，照原型 HAND 的四步（翻牌前、翻牌、转牌、河牌）。
@@ -180,6 +181,12 @@ export const pokerTableOfHand = (handId: string): MockPokerTable | null =>
   pokerTableList().find((table) => table.hand?.id === handId) ?? null;
 
 const botIdOf = (persona: PokerPersona): BotId => BotId.parse(`bot_poker_${persona}`);
+export const pokerBotName = (botId: string): string | null => {
+  const prefix = "bot_poker_";
+  if (!botId.startsWith(prefix)) return null;
+  const persona = botId.slice(prefix.length) as PokerPersona;
+  return Object.hasOwn(POKER_PERSONAS, persona) ? POKER_PERSONAS[persona].name : null;
+};
 const engineSeatIdOf = (no: SeatNo): string => `s${no}`;
 const seatNoOf = (seatId: string): SeatNo => {
   const found = SEAT_NOS.find((no) => engineSeatIdOf(no) === seatId);
@@ -228,6 +235,7 @@ const post = (
   const list = messagesByGroupId.get(table.groupId);
   if (list === undefined) messagesByGroupId.set(table.groupId, [message]);
   else list.push(message);
+  assignMessageSeq(message.id);
   emit({ type: "message", message });
   return message;
 };

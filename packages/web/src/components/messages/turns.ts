@@ -6,7 +6,7 @@ export type Turn =
   | { kind: "bot"; botId: BotId; items: Message[] }
   | { kind: "system"; message: Message };
 
-export const turnsOf = (messages: Message[]): Turn[] => {
+export const turnsOf = (messages: readonly Message[]): Turn[] => {
   const turns: Turn[] = [];
 
   for (const message of messages.toSorted(byCreatedAt)) {

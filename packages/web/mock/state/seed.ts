@@ -57,7 +57,7 @@ import {
   user,
   waiters,
 } from "./store.js";
-import { messageFetchFaults } from "./messages.js";
+import { assignMessageSeq, messageFetchFaults, resetMessageSeqs } from "./messages.js";
 import { seedPreferences } from "./preferences.js";
 import { resetBrand } from "./brand.js";
 
@@ -204,8 +204,18 @@ const seeds: Seed[] = [
   },
 ];
 
-const buildMessage = (groupId: string, body: MessageBody, minutes: number): Message =>
-  Message.parse({ id: `msg_${nextSuffix()}`, groupId, body, createdAt: at(minutes), revision: 0, visibleTo: null });
+const buildMessage = (groupId: string, body: MessageBody, minutes: number): Message => {
+  const message = Message.parse({
+    id: `msg_${nextSuffix()}`,
+    groupId,
+    body,
+    createdAt: at(minutes),
+    revision: 0,
+    visibleTo: null,
+  });
+  assignMessageSeq(message.id);
+  return message;
+};
 
 export const removeBot = (botId: BotId): void => {
   bots.delete(botId);
@@ -269,6 +279,7 @@ export const restoreAssistant = () => {
     revision: 0,
     visibleTo: null,
   });
+  assignMessageSeq(greeting.id);
   bots.set(bot.id, bot);
   groups.set(group.id, group);
   groupIdByBotId.set(bot.id, group.id);
@@ -306,6 +317,7 @@ export const reseed = (): void => {
   resetBrand();
   groupIdByBotId.clear();
   messagesByGroupId.clear();
+  resetMessageSeqs();
   messageFetchFaults.clear();
   resetSuffix();
   resetTaskNumber();
