@@ -9,6 +9,8 @@ import {
   BotId,
   BotListResponse,
   BotResponse,
+  CalendarDraftsQuery,
+  CalendarDraftsResponse,
   CreateAccountRequest,
   ComputerId,
   ComputerListResponse,
@@ -56,6 +58,8 @@ import {
   ProjectResponse,
   RegisterRequest,
   RegisterResponse,
+  RescheduleDraftRequest,
+  RescheduleDraftResponse,
   ReturnPlanResponse,
   RoutineId,
   RoutineListResponse,
@@ -66,6 +70,7 @@ import {
   SkillId,
   SkillListResponse,
   SkillResponse,
+  StopGroupResponse,
   TaskId,
   TodayResponse,
   ToolConnectionId,
@@ -82,6 +87,7 @@ import {
   UpdateTaskResponse,
   UpdateToolRequest,
   UsageResponse,
+  type NonSchedulableDraftStatus,
   type Settings,
   type User,
   type UserId,
@@ -93,6 +99,7 @@ import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { routePath } from "hono/route";
 import { z } from "zod";
 import { dispatchUserMessage, settleApproval, settleByReply } from "../agent/dispatch.js";
+import { clearStoppedRuns, pushSettled } from "../agent/events.js";
 import { clearGroupContinuations } from "../agent/continuation.js";
 import type { AgentHub } from "../agent/hub.js";
 import { computerAvailability, withDispatchable } from "../agent/computer-availability.js";
@@ -106,7 +113,15 @@ import { DiscoveryError, discoverTools } from "../mcp/discover.js";
 import { assertNotTable, TableGroupError } from "../poker/store.js";
 import { createPlaceholder, findAccount, listAccounts, setAccountTier } from "../repo/accounts.js";
 import { findApprovalId, listApprovals } from "../repo/approvals.js";
-import { approvePlan, decideDraft, listDraftsForPage, listPlansForPage, returnPlan } from "../repo/drafts.js";
+import {
+  approvePlan,
+  decideDraft,
+  listCalendarDrafts,
+  listDraftsForPage,
+  listPlansForPage,
+  rescheduleDraft,
+  returnPlan,
+} from "../repo/drafts.js";
 import { listHandoffs } from "../repo/handoffs.js";
 import { createBot, deleteBot, ensureAssistant, findBot, listBots, setRunState, updateBot } from "../repo/bots.js";
 import { TABLE_ROLES } from "../repo/poker-presets.js";
@@ -114,6 +129,7 @@ import { ensureComputer, findComputerById, listComputers, resetComputerToken } f
 import { deleteGrant, listGrants } from "../repo/grants.js";
 import { createGroup, findGroup, listGroups } from "../repo/groups.js";
 import { archiveGroup } from "../repo/archive-group.js";
+import { stopGroup } from "../repo/stop-group.js";
 import { findLiveGroupId } from "../repo/live-groups.js";
 import {
   appendMessageIfGroupAlive,
@@ -237,6 +253,18 @@ const UNAUTHORIZED = { error: "请先登录" } as const;
 const NO_ACCOUNT = { error: "没有这个账号" } as const;
 const NO_COMPUTER = { error: "没有这台电脑" } as const;
 const NO_DRAFT = { error: "没有这条草稿" } as const;
+const RESCHEDULE_REFUSAL: Record<NonSchedulableDraftStatus, string> = {
+  publishing: "这条草稿正在发布，不能改期",
+  submitting: "这条草稿正在发布，不能改期",
+  unconfirmed: "这条草稿发布结果待核实，不能改期",
+  published: "这条草稿已经发出，不能改期",
+  returned: "这条草稿已退回，不能改期",
+  failed: "这条草稿发布失败，不能改期",
+};
+const CANNOT_UNSCHEDULE_APPROVED = {
+  error: "已批准草稿不能取消定时，仅可改期到新时间，若需撤回请先退回草稿",
+} as const;
+const RESCHEDULE_CONFLICT = { error: "草稿排期已被更新，请确认最新排期后再改期" } as const;
 const NO_PLAN = { error: "没有这份计划" } as const;
 const NO_BOT = { error: "没有这个 Bot" } as const;
 /** 建、改名、复制、点存四条路撞的是同一个唯一索引，所以回的也是同一句话。 */
@@ -541,6 +569,19 @@ export function createApp(deps: AppDeps): Hono<Env> & { closeMcpClients(): Promi
     return c.json(AccountResponse.parse({ account: result.account }));
   });
 
+  app.get("/api/drafts/calendar", async (c) => {
+    const raw = Object.fromEntries(new URL(c.req.url).searchParams.entries());
+    const query = CalendarDraftsQuery.safeParse(raw);
+    if (!query.success) return c.json({ error: query.error.issues[0]?.message ?? "查询参数不合法" }, 400);
+    const ownerId = c.get("user").id;
+    const result = await listCalendarDrafts(db, ownerId, {
+      from: new Date(query.data.from),
+      to: new Date(query.data.to),
+      ...(query.data.groupId === undefined ? {} : { groupId: query.data.groupId }),
+    });
+    return c.json(CalendarDraftsResponse.parse(result));
+  });
+
   app.post("/api/drafts/:id", async (c) => {
     const id = DraftId.safeParse(c.req.param("id"));
     if (!id.success) return c.json(NO_DRAFT, 404);
@@ -555,6 +596,21 @@ export function createApp(deps: AppDeps): Hono<Env> & { closeMcpClients(): Promi
     hub.push(ownerId, { type: "draft_updated", draft });
     if (brand !== null) await announceBrand(brandDeps, ownerId, brand);
     return c.json(DecideDraftResponse.parse({ draft }));
+  });
+
+  app.patch("/api/drafts/:id/schedule", async (c) => {
+    const id = DraftId.safeParse(c.req.param("id"));
+    if (!id.success) return c.json(NO_DRAFT, 404);
+    const body = await readJson(c.req.raw, RescheduleDraftRequest);
+    if (!body.ok) return c.json({ error: body.error }, 400);
+    const ownerId = c.get("user").id;
+    const result = await rescheduleDraft(db, ownerId, id.data, body.value.scheduledAt, body.value.expectedScheduledAt);
+    if (result.kind === "not_found") return c.json(NO_DRAFT, 404);
+    if (result.kind === "not_schedulable") return c.json({ error: RESCHEDULE_REFUSAL[result.status] }, 409);
+    if (result.kind === "cannot_unschedule_approved") return c.json(CANNOT_UNSCHEDULE_APPROVED, 409);
+    if (result.kind === "conflict") return c.json(RESCHEDULE_CONFLICT, 409);
+    hub.push(ownerId, { type: "draft_updated", draft: result.draft });
+    return c.json(RescheduleDraftResponse.parse({ draft: result.draft }));
   });
 
   app.post("/api/plans/:id/approve", async (c) => {
@@ -1032,6 +1088,40 @@ export function createApp(deps: AppDeps): Hono<Env> & { closeMcpClients(): Promi
     for (const routineId of archived.routineIds) await pushRoutineUpdated(routineDeps, routineId);
     hub.push(ownerId, { type: "group_archived", groupId: groupId.data });
     return c.body(null, 204);
+  });
+
+  app.post("/api/groups/:id/stop", async (c) => {
+    const groupId = GroupId.safeParse(c.req.param("id"));
+    if (!groupId.success) return c.json(NOT_FOUND, 404);
+    const ownerId = c.get("user").id;
+    const owned = await findLiveGroupId(db, ownerId, groupId.data);
+    if (owned === null) return c.json(NOT_FOUND, 404);
+    try {
+      await assertNotTable(db, owned);
+    } catch (error) {
+      if (error instanceof TableGroupError) return c.json({ error: error.message }, 409);
+      throw error;
+    }
+    const hadActiveTurn = deps.groupTurns.has(owned);
+    deps.groupTurns.cancel(owned);
+    const result = await stopGroup(db, ownerId, owned, { hadActiveTurn });
+    if (result.kind === "not_found") return c.json(NOT_FOUND, 404);
+    if (result.kind === "poker_table") return c.json({ error: new TableGroupError().message }, 409);
+    for (const computerId of result.cancelComputers) await agents.flushOutbox(computerId);
+    for (const runId of result.endedRunIds) await deps.groupTurns.abandon(owned, runId);
+    clearStoppedRuns(result.endedRunIds);
+    for (const approval of result.expired) hub.push(ownerId, { type: "approval_updated", approval });
+    for (const message of result.failedTools) hub.push(ownerId, { type: "message", message });
+    pushSettled(hub, ownerId, result.settled);
+    if (result.notice !== null) hub.push(ownerId, { type: "message", message: result.notice });
+    for (const routineId of result.routineIds) await pushRoutineUpdated(routineDeps, routineId);
+    return c.json(
+      StopGroupResponse.parse({
+        stopped: result.stopped,
+        cancelledRuns: result.endedRunIds.length,
+        expiredApprovals: result.expired.length,
+      }),
+    );
   });
 
   app.get("/api/groups/:id/messages", async (c) => {

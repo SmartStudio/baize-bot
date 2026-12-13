@@ -20,7 +20,7 @@ const harness = () => {
   const scope: Scope = {
     api,
     put: (action) => actions.push(action),
-    session: { id: 1 as SessionId, api, signal: new AbortController().signal, flights: new Map() },
+    session: { id: 1 as SessionId, api, signal: new AbortController().signal, flights: new Map(), stops: new Map() },
   };
   const nextSeq = createClock();
   const loadBucket = createLoadBucket(nextSeq);

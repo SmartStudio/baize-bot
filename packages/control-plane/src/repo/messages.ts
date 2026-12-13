@@ -16,7 +16,24 @@ import {
   type UserId,
   type Viewer,
 } from "@baize/shared";
-import { and, asc, desc, eq, gt, inArray, isNull, lt, lte, max, ne, notExists, notInArray, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNull,
+  lt,
+  lte,
+  max,
+  ne,
+  notExists,
+  notInArray,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { Db } from "../db/client.js";
 import { bots, groupMembers, groups, messages, runs, tasks } from "../db/schema.js";
@@ -169,11 +186,9 @@ export async function appendMessage(
   groupId: string,
   body: MessageBody,
   visibleTo: Message["visibleTo"] = null,
+  createdAt: Date | SQL = new Date(),
 ): Promise<Message> {
-  const [row] = await db
-    .insert(messages)
-    .values({ id: newId(), groupId, body, createdAt: new Date(), visibleTo })
-    .returning();
+  const [row] = await db.insert(messages).values({ id: newId(), groupId, body, createdAt, visibleTo }).returning();
   if (row === undefined) throw new Error("写消息没有返回行");
   return toMessage(row);
 }

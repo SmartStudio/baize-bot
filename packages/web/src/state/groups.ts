@@ -263,13 +263,24 @@ export const reduceGroups = (state: ReadyState, action: Action): ReadyState => {
         : state.groupStamps;
       const groupTurns = { ...state.groupTurns };
       delete groupTurns[action.groupId];
+      const stoppingGroups = { ...state.stoppingGroups };
+      delete stoppingGroups[action.groupId];
       return {
         ...state,
         groupStamps,
         groupTurns,
+        stoppingGroups,
         conversations: state.conversations.filter((c) => c.groupId !== action.groupId),
         messageGaps: dropGaps(state.messageGaps, (gap) => gap.groupId === action.groupId),
       };
+    }
+    case "group_stop_started":
+      return { ...state, stoppingGroups: { ...state.stoppingGroups, [action.groupId]: true } };
+    case "group_stop_finished": {
+      if (state.stoppingGroups[action.groupId] === undefined) return state;
+      const stoppingGroups = { ...state.stoppingGroups };
+      delete stoppingGroups[action.groupId];
+      return { ...state, stoppingGroups };
     }
     case "group_turn": {
       const { turn } = action;

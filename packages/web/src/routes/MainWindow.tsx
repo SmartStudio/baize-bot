@@ -500,6 +500,10 @@ export const MainWindow = () => {
             }}
             onOpenTask={() => setTaskOpenFor(groupId)}
             computerChoices={computerChoices}
+            stopping={ready.stoppingGroups[conversation.groupId] === true}
+            onStop={async (target) => {
+              await actions.stopGroup(target);
+            }}
             botPanelOpen={botPanelShown}
             liveOpen={live !== null}
             onToggleBotPanel={() => {
@@ -556,6 +560,9 @@ export const MainWindow = () => {
             cards={{ content: ready.content, actions: contentActions, lookup }}
             onSend={actions.sendMessage}
             onDecide={actions.decideApproval}
+            onRescheduleDraft={actions.rescheduleDraft}
+            onLoadCalendarDrafts={actions.loadCalendarDrafts}
+            calendarRefreshKey={ready.todayVersion}
             onOpenGroup={openGroupPage}
             onArchive={actions.archiveGroup}
             onOpenAccounts={() => setOverlay("accounts")}
@@ -584,6 +591,9 @@ export const MainWindow = () => {
             cards={{ content: ready.content, actions: contentActions, lookup }}
             onSend={actions.sendMessage}
             onDecide={actions.decideApproval}
+            onRescheduleDraft={actions.rescheduleDraft}
+            onLoadCalendarDrafts={actions.loadCalendarDrafts}
+            calendarRefreshKey={ready.todayVersion}
             onOpenGroup={openGroupPage}
             onOpenAccounts={() => setOverlay("accounts")}
             onCreateTable={async (requestId) => openProjectPage(await actions.createPokerTable(requestId))}

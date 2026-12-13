@@ -2,13 +2,18 @@ import { z } from "zod";
 import {
   Account,
   ApprovePlanRequest,
+  CALENDAR_MAX_ITEMS,
+  CalendarDraftsResponse,
   ComputerListResponse,
   ContentPlan,
   DecideDraftRequest,
   Draft,
+  isSchedulableDraftStatus,
   type AccountTier,
   LoginFailure,
+  type CalendarDraftsQuery,
   type CreateAccountRequest,
+  type NonSchedulableDraftStatus,
   type OAuthPlatform,
   type Platform,
   type DraftContent,
@@ -89,6 +94,64 @@ const approve = (draft: Draft, content: DraftContent | undefined, decidedAt: str
   const edit = approved.edits.length > draft.edits.length ? approved.edits.at(-1) : undefined;
   if (edit !== undefined) recordApprovedEdit({ draftId: approved.id, ...edit });
   return approved;
+};
+
+const RESCHEDULE_REFUSAL: Record<NonSchedulableDraftStatus, string> = {
+  publishing: "这条草稿正在发布，不能改期",
+  submitting: "这条草稿正在发布，不能改期",
+  unconfirmed: "这条草稿发布结果待核实，不能改期",
+  published: "这条草稿已经发出，不能改期",
+  returned: "这条草稿已退回，不能改期",
+  failed: "这条草稿发布失败，不能改期",
+};
+
+const sameTimestamp = (stored: string | null, expected: string | null): boolean => {
+  if (stored === null && expected === null) return true;
+  if (stored === null || expected === null) return false;
+  return Date.parse(stored) === Date.parse(expected);
+};
+
+export const rescheduleDraft = (
+  id: string,
+  scheduledAt: string | null,
+  expectedScheduledAt?: string | null,
+): Outcome<Draft> => {
+  const draft = drafts.get(id);
+  if (draft === undefined) return { ok: false, status: 404, error: "没有这条草稿" };
+  if (!isSchedulableDraftStatus(draft.status)) {
+    return { ok: false, status: 409, error: RESCHEDULE_REFUSAL[draft.status] };
+  }
+  if (draft.status === "approved" && scheduledAt === null) {
+    return {
+      ok: false,
+      status: 409,
+      error: "已批准草稿不能取消定时，仅可改期到新时间，若需撤回请先退回草稿",
+    };
+  }
+  if (expectedScheduledAt !== undefined && !sameTimestamp(draft.scheduledAt, expectedScheduledAt)) {
+    return { ok: false, status: 409, error: "草稿排期已被更新，请确认最新排期后再改期" };
+  }
+  return { ok: true, value: write(Draft.parse({ ...draft, scheduledAt })) };
+};
+
+export const listCalendarDrafts = (query: CalendarDraftsQuery): CalendarDraftsResponse => {
+  const fromMs = Date.parse(query.from);
+  const toMs = Date.parse(query.to);
+  const matched = [...drafts.values()]
+    .filter((draft) => {
+      if (draft.status === "returned" || draft.scheduledAt === null) return false;
+      if (query.groupId !== undefined && draft.groupId !== query.groupId) return false;
+      const ms = Date.parse(draft.scheduledAt);
+      return ms >= fromMs && ms <= toMs;
+    })
+    .toSorted(
+      (left, right) =>
+        Date.parse(left.scheduledAt ?? "") - Date.parse(right.scheduledAt ?? "") || left.id.localeCompare(right.id),
+    );
+  return CalendarDraftsResponse.parse({
+    drafts: matched.slice(0, CALENDAR_MAX_ITEMS),
+    truncated: matched.length > CALENDAR_MAX_ITEMS,
+  });
 };
 
 export const decideDraft = (id: string, decision: z.infer<typeof DecideDraftRequest>): Outcome<Draft> => {

@@ -755,6 +755,12 @@ export const DraftStatus = z.enum([
   "failed",
 ]);
 export type DraftStatus = z.infer<typeof DraftStatus>;
+export const SCHEDULABLE_DRAFT_STATUSES = ["pending", "approved"] as const satisfies readonly DraftStatus[];
+export type SchedulableDraftStatus = (typeof SCHEDULABLE_DRAFT_STATUSES)[number];
+export type NonSchedulableDraftStatus = Exclude<DraftStatus, SchedulableDraftStatus>;
+export function isSchedulableDraftStatus(status: DraftStatus): status is SchedulableDraftStatus {
+  return status === "pending" || status === "approved";
+}
 export const DraftKind = z.enum(["post", "reply"]);
 export type DraftKind = z.infer<typeof DraftKind>;
 

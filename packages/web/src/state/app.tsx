@@ -22,6 +22,7 @@ import {
   type Bot,
   type BotId,
   type BotTemplate,
+  type CalendarDraftsQuery,
   type ExportTemplateRequest,
   type ChecklistItem,
   type ProjectGoal,
@@ -42,9 +43,11 @@ import {
   type DecideRoutineOfferRequest,
   type DecidePreferenceOfferRequest,
   type DecideSkillOfferRequest,
+  type RescheduleDraftRequest,
   type Routine,
   type RoutineId,
   type Settings,
+  type StopGroupResponse,
   type ToolConnectionId,
   type BrandBook,
   type UpdateBrandRequest,
@@ -70,7 +73,7 @@ import { createClock, type Seq } from "./stamped.js";
 const LOGIN_TIMEOUT_MS = 150_000;
 // 单拉漏档失败后隔一会儿再报失败计数，免得服务端一时不可用时几趟重试挤在同一瞬间用完。
 const MESSAGE_GAP_RETRY_MS = 1_000;
-import type { Action, AppState, LoadKey, LoginFlow } from "./types.js";
+import type { Action, AppState, CalendarRangeResult, LoadKey, LoginFlow } from "./types.js";
 
 export { memberIdsOf } from "./types.js";
 export type { AppState, Conversation, GroupTurn, LoginPhase } from "./types.js";
@@ -124,6 +127,8 @@ export type AppActions = {
   sendMessage: (groupId: GroupId, text: string) => Promise<void>;
   decideApproval: (approvalId: ApprovalId, request: DecideApprovalRequest) => Promise<void>;
   decideDraft: (draftId: DraftId, request: DecideDraftRequest) => Promise<void>;
+  rescheduleDraft: (draftId: DraftId, request: RescheduleDraftRequest) => Promise<void>;
+  loadCalendarDrafts: (query: CalendarDraftsQuery, signal?: AbortSignal) => Promise<CalendarRangeResult | undefined>;
   approvePlan: (planId: ContentPlanId, request: ApprovePlanRequest) => Promise<void>;
   returnPlan: (planId: ContentPlanId) => Promise<void>;
   // 首页快照里带着草稿和计划，顺手补进同一张表，首页展开的卡和群里的卡读的是同一份。登录过期时是 undefined。
@@ -208,6 +213,8 @@ export type AppActions = {
   leavePokerTable: (groupId: GroupId) => Promise<GroupId | undefined>;
   // 解散群：成了就把它从侧栏移掉，开着它的页面随之回首页。推送晚到也只是再移一次。
   archiveGroup: (groupId: GroupId) => Promise<void>;
+  // 一键停止当前回合，同群在途时复用同一趟请求不重复发送。
+  stopGroup: (groupId: GroupId) => Promise<StopGroupResponse | undefined>;
 };
 
 const AppContext = createContext<{ state: AppState; actions: AppActions } | null>(null);
@@ -434,6 +441,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const [nextSeq] = useState(createClock);
   const [sessions] = useState(createSessions);
   const [taskPushes] = useState(createTaskPushes);
+  const [reschedulingInFlight] = useState(() => new Set<string>());
 
   // 入口数据齐了才进会话；这期间有了更新的尝试，这一次整个作废，返回 null。
   const enter = useMemo(
@@ -608,6 +616,37 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         const { draft } = await api.decideDraft(draftId, request);
         put({ type: "content_loaded", drafts: [draft], plans: [], seq });
         put({ type: "today_version_bumped" });
+      }),
+      rescheduleDraft: signedIn(async ({ api, put, session }, draftId: DraftId, request: RescheduleDraftRequest) => {
+        const key = `${session.id}:${draftId}`;
+        if (reschedulingInFlight.has(key)) return;
+        reschedulingInFlight.add(key);
+        put({ type: "draft_reschedule_started", draftId });
+        const seq = nextSeq();
+        try {
+          const { draft } = await api.rescheduleDraft(draftId, request);
+          put({ type: "content_loaded", drafts: [draft], plans: [], seq });
+          put({ type: "today_version_bumped" });
+        } catch (cause) {
+          if (cause instanceof RequestFailed && cause.status === 409) {
+            put({ type: "today_version_bumped" });
+          }
+          throw cause;
+        } finally {
+          reschedulingInFlight.delete(key);
+          put({ type: "draft_reschedule_finished", draftId });
+        }
+      }),
+      loadCalendarDrafts: signedIn(async ({ api, put }, query: CalendarDraftsQuery, requestSignal?: AbortSignal) => {
+        const seq = nextSeq();
+        try {
+          const result = await api.calendarDrafts(query, requestSignal);
+          put({ type: "content_loaded", drafts: result.drafts, plans: [], seq });
+          return { ...result, seq };
+        } catch (cause) {
+          if (requestSignal?.aborted) return undefined;
+          throw cause;
+        }
       }),
       approvePlan: signedIn(async ({ api, put }, planId: ContentPlanId, request: ApprovePlanRequest) => {
         const seq = nextSeq();
@@ -994,8 +1033,19 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         put({ type: "group_archived", groupId, seq });
         put({ type: "today_version_bumped" });
       }),
+      stopGroup: signedIn(async ({ api, put, session }, groupId: GroupId) => {
+        const inFlight = session.stops.get(groupId);
+        if (inFlight !== undefined) return inFlight;
+        put({ type: "group_stop_started", groupId });
+        const pending = api.stopGroup(groupId).finally(() => {
+          session.stops.delete(groupId);
+          put({ type: "group_stop_finished", groupId });
+        });
+        session.stops.set(groupId, pending);
+        return pending;
+      }),
     };
-  }, [nextSeq, sessions, enter, taskPushes]);
+  }, [nextSeq, sessions, enter, taskPushes, reschedulingInFlight]);
 
   useEffect(() => {
     const attempt = sessions.attempt();

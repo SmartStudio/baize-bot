@@ -30,6 +30,7 @@ const content: ContentBook = {
   live: {},
   takeover: null,
   terminal: null,
+  rescheduling: {},
   stamps: {},
 };
 

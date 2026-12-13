@@ -20,6 +20,7 @@ import {
   BotProfileResponse,
   BotTemplate,
   BrandResponse,
+  CalendarDraftsResponse,
   CreateBotResponse,
   ToolListResponse,
   ToolResponse,
@@ -40,11 +41,13 @@ import {
   MessageResponse,
   MessageSearchResponse,
   RegisterResponse,
+  RescheduleDraftResponse,
   RoutineListResponse,
   RoutineResponse,
   SendMessageResponse,
   Settings,
   SkillListResponse,
+  StopGroupResponse,
   ProjectResponse,
   TodayResponse,
   UpdateBotResponse,
@@ -53,6 +56,7 @@ import {
   type AccountId,
   type ApprovePlanRequest,
   type DecideDraftRequest,
+  type RescheduleDraftRequest,
   type UpdateAccountRequest,
   type CreateAccountRequest,
   type ApprovalId,
@@ -63,6 +67,7 @@ import {
   type BotShape,
   type BotId,
   type BrandBook,
+  type CalendarDraftsQuery,
   type ExportTemplateRequest,
   type ChecklistItem,
   type ProjectGoal,
@@ -128,21 +133,6 @@ const reasonOf = async (res: Response): Promise<string | null> => {
   return parsed.success ? parsed.data.error : null;
 };
 
-const mergeSignals = (first?: AbortSignal, second?: AbortSignal): AbortSignal | undefined => {
-  if (first === undefined) return second;
-  if (second === undefined) return first;
-  if (typeof AbortSignal.any === "function") return AbortSignal.any([first, second]);
-  const controller = new AbortController();
-  const abort = () => controller.abort();
-  if (first.aborted || second.aborted) {
-    controller.abort();
-    return controller.signal;
-  }
-  first.addEventListener("abort", abort, { once: true });
-  second.addEventListener("abort", abort, { once: true });
-  return controller.signal;
-};
-
 const sendWith = async (
   signal: AbortSignal | undefined,
   method: Method,
@@ -158,6 +148,31 @@ const sendWith = async (
   const res = await fetch(`/api${path}`, init);
   if (!res.ok) throw new RequestFailed(res.status, await reasonOf(res));
   return res;
+};
+
+const sendWithSignals = async (
+  sessionSignal: AbortSignal | undefined,
+  requestSignal: AbortSignal | undefined,
+  method: Method,
+  path: string,
+  body?: unknown,
+): Promise<Response> => {
+  if (requestSignal === undefined) return sendWith(sessionSignal, method, path, body);
+  if (sessionSignal === undefined) return sendWith(requestSignal, method, path, body);
+  const combined = new AbortController();
+  const abort = () => combined.abort();
+  if (sessionSignal.aborted || requestSignal.aborted) {
+    combined.abort();
+    return sendWith(combined.signal, method, path, body);
+  }
+  sessionSignal.addEventListener("abort", abort, { once: true });
+  requestSignal.addEventListener("abort", abort, { once: true });
+  try {
+    return await sendWith(combined.signal, method, path, body);
+  } finally {
+    sessionSignal.removeEventListener("abort", abort);
+    requestSignal.removeEventListener("abort", abort);
+  }
 };
 
 const json = async <S extends z.ZodTypeAny>(schema: S, res: Response): Promise<z.output<S>> => {
@@ -216,6 +231,8 @@ export const createApi = (signal?: AbortSignal) => {
     archiveGroup: async (groupId: GroupId): Promise<void> => {
       await send("POST", `/groups/${encodeURIComponent(groupId)}/archive`);
     },
+    stopGroup: async (groupId: GroupId): Promise<z.output<typeof StopGroupResponse>> =>
+      json(StopGroupResponse, await send("POST", `/groups/${encodeURIComponent(groupId)}/stop`)),
     messages: async (
       groupId: GroupId,
       options?: {
@@ -234,8 +251,9 @@ export const createApi = (signal?: AbortSignal) => {
       const query = params.toString();
       return json(
         MessageListResponse,
-        await sendWith(
-          mergeSignals(signal, options?.signal),
+        await sendWithSignals(
+          signal,
+          options?.signal,
           "GET",
           `/groups/${encodeURIComponent(groupId)}/messages${query === "" ? "" : `?${query}`}`,
         ),
@@ -248,7 +266,7 @@ export const createApi = (signal?: AbortSignal) => {
       if (options?.limit !== undefined) params.set("limit", String(options.limit));
       return json(
         MessageSearchResponse,
-        await sendWith(mergeSignals(signal, options?.signal), "GET", `/messages/search?${params.toString()}`),
+        await sendWithSignals(signal, options?.signal, "GET", `/messages/search?${params.toString()}`),
       );
     },
     sendMessage: async (groupId: GroupId, text: string) =>
@@ -257,6 +275,16 @@ export const createApi = (signal?: AbortSignal) => {
       json(DecideApprovalResponse, await send("POST", `/approvals/${encodeURIComponent(id)}`, request)),
     decideDraft: async (id: DraftId, request: DecideDraftRequest) =>
       json(DecideDraftResponse, await send("POST", `/drafts/${encodeURIComponent(id)}`, request)),
+    rescheduleDraft: async (id: DraftId, request: RescheduleDraftRequest) =>
+      json(RescheduleDraftResponse, await send("PATCH", `/drafts/${encodeURIComponent(id)}/schedule`, request)),
+    calendarDrafts: async (query: CalendarDraftsQuery, requestSignal?: AbortSignal) => {
+      const params = new URLSearchParams({ from: query.from, to: query.to });
+      if (query.groupId !== undefined) params.set("groupId", query.groupId);
+      return json(
+        CalendarDraftsResponse,
+        await sendWithSignals(signal, requestSignal, "GET", `/drafts/calendar?${params.toString()}`),
+      );
+    },
     approvePlan: async (id: ContentPlanId, request: ApprovePlanRequest) =>
       json(ApprovePlanResponse, await send("POST", `/plans/${encodeURIComponent(id)}/approve`, request)),
     returnPlan: async (id: ContentPlanId) =>

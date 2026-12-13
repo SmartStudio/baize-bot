@@ -10,6 +10,7 @@ import {
   Handoff,
   HandoffId,
   RunId,
+  StopGroupResponse,
   type Message,
   type ServerPush,
   type ToolCallStatus,
@@ -20,13 +21,18 @@ import { appendMessage, rewriteMessage } from "./messages.js";
 import { projectOfferFor } from "./projects.js";
 import {
   TEAM_GROUP_ID,
+  activeGroupRuns,
   approvals,
+  bumpGroupGeneration,
   currentGeneration,
+  groupGeneration,
   groups,
   handoffAcceptance,
   handoffWaiters,
   handoffs,
+  messagesByGroupId,
   nextSuffix,
+  runsOnComputer,
   tasks,
   waiters,
   grants,
@@ -215,13 +221,13 @@ export const holdHandoffAccept = (): void => {
 };
 
 export const confirmNextHandoff = (): boolean => {
-  const wake = handoffWaiters.values().next().value;
-  if (wake === undefined) return false;
-  wake();
+  const entry = handoffWaiters.values().next().value;
+  if (entry === undefined) return false;
+  entry.wake();
   return true;
 };
 
-const waitForHandoffAccept = (id: string): Promise<void> =>
+const waitForHandoffAccept = (groupId: string, id: string): Promise<void> =>
   new Promise((resolve) => {
     let timer: ReturnType<typeof setTimeout> | null = null;
     const wake = () => {
@@ -229,7 +235,7 @@ const waitForHandoffAccept = (id: string): Promise<void> =>
       handoffWaiters.delete(id);
       resolve();
     };
-    handoffWaiters.set(id, wake);
+    handoffWaiters.set(id, { groupId, wake });
     if (handoffAcceptance.automatic) timer = setTimeout(wake, HANDOFF_ACCEPT_MS);
   });
 
@@ -268,6 +274,7 @@ export const settleUnseenHandoff = (): Handoff | null => {
 
 const playHandoff = async (groupId: string, botId: BotId, push: (event: ServerPush) => void): Promise<void> => {
   const run = currentGeneration();
+  const groupGen = groupGeneration(groupId);
   const group = groups.get(groupId);
   if (group === undefined || group.kind === "solo" || botId !== HANDOFF_SCRIPT.fromBotId) return;
   const toBotId = group.botIds.find((id) => id === HANDOFF_SCRIPT.toBotId);
@@ -281,8 +288,8 @@ const playHandoff = async (groupId: string, botId: BotId, push: (event: ServerPu
   push({ type: "handoff_updated", handoff });
   push({ type: "message", message: appendMessage(groupId, { kind: "handoff", handoffId: handoff.id }) });
 
-  await waitForHandoffAccept(handoff.id);
-  if (currentGeneration() !== run) return;
+  await waitForHandoffAccept(groupId, handoff.id);
+  if (currentGeneration() !== run || groupGeneration(groupId) !== groupGen) return;
   const acceptedAt = new Date().toISOString();
   const accepted = Handoff.parse({ ...handoff, status: "accepted", acceptedAt });
   handoffs.set(accepted.id, accepted);
@@ -300,12 +307,77 @@ export const streamBotReply = async (
   onHold?: () => void,
 ): Promise<void> => {
   // 开跑那一刻就定下在哪台上跑，这一轮中途换了选择也跑完再说。
+  activeGroupRuns.set(groupId, (activeGroupRuns.get(groupId) ?? 0) + 1);
   const finish = startRunOn(groupId, botId);
   try {
     await replyOn(groupId, botId, prompt, push, finish, onHold);
   } finally {
     finish();
+    const remaining = (activeGroupRuns.get(groupId) ?? 0) - 1;
+    if (remaining > 0) activeGroupRuns.set(groupId, remaining);
+    else activeGroupRuns.delete(groupId);
   }
+};
+
+export const stopGroupRun = (
+  groupId: GroupId,
+  push: (event: ServerPush) => void,
+  clearTurn: (groupId: GroupId, push: (event: ServerPush) => void) => boolean,
+): StopGroupResponse => {
+  bumpGroupGeneration(groupId);
+  const cancelledRuns = activeGroupRuns.get(groupId) ?? 0;
+  activeGroupRuns.delete(groupId);
+  for (const key of [...runsOnComputer.keys()]) {
+    if (key.startsWith(`${groupId}/`)) runsOnComputer.delete(key);
+  }
+  const hadTurn = clearTurn(groupId, push);
+
+  let expiredApprovals = 0;
+  for (const approval of [...approvals.values()]) {
+    if (approval.groupId !== groupId || approval.status !== "pending") continue;
+    const expired = Approval.parse({ ...approval, status: "expired" });
+    approvals.set(expired.id, expired);
+    expiredApprovals += 1;
+    const wake = waiters.get(expired.id);
+    if (wake !== undefined) {
+      waiters.delete(expired.id);
+      wake("rejected");
+    }
+    push({ type: "approval_updated", approval: expired });
+  }
+
+  for (const entry of [...handoffWaiters.values()]) {
+    if (entry.groupId === groupId) entry.wake();
+  }
+
+  let failedTools = 0;
+  let settledText = 0;
+  for (const message of [...(messagesByGroupId.get(groupId) ?? [])]) {
+    if (message.body.kind === "tool_call" && message.body.status === "running") {
+      const failed = rewriteMessage(groupId, message.id, { ...message.body, status: "failed" });
+      push({ type: "message", message: failed });
+      failedTools += 1;
+    } else if (message.body.kind === "bot" && message.body.streaming) {
+      const settled = rewriteMessage(groupId, message.id, { ...message.body, streaming: false });
+      push({
+        type: "message_delta",
+        messageId: settled.id,
+        groupId: settled.groupId,
+        delta: "",
+        done: true,
+        revision: settled.revision,
+        visibleTo: settled.visibleTo,
+      });
+      settledText += 1;
+    }
+  }
+
+  const stopped = hadTurn || cancelledRuns > 0 || expiredApprovals > 0 || failedTools > 0 || settledText > 0;
+  if (stopped) {
+    const notice = appendMessage(groupId, { kind: "system", text: "已手动停止当前回合" });
+    push({ type: "message", message: notice });
+  }
+  return StopGroupResponse.parse({ stopped, cancelledRuns, expiredApprovals });
 };
 
 const replyOn = async (
@@ -317,7 +389,8 @@ const replyOn = async (
   onHold: (() => void) | undefined,
 ): Promise<void> => {
   const run = currentGeneration();
-  const abandoned = () => currentGeneration() !== run;
+  const groupGen = groupGeneration(groupId);
+  const abandoned = () => currentGeneration() !== run || groupGeneration(groupId) !== groupGen;
   const needed = approvalFor(prompt);
   const tool = needed?.tool ?? "erp.query";
   const operation = tool.includes(".") ? tool.slice(tool.lastIndexOf(".") + 1) : tool;
