@@ -13,6 +13,7 @@ export const EMPTY_CONTENT: ContentBook = {
   live: {},
   takeover: null,
   terminal: null,
+  rescheduling: {},
   stamps: {},
 };
 
@@ -56,6 +57,16 @@ export const reduceContent = (state: ReadyState, action: Action): ReadyState => 
       const drafts = writeTable(content.drafts, content.stamps, action.seq, action.drafts);
       const plans = writeTable(content.plans, drafts.stamps, action.seq, action.plans);
       return withContent(state, { ...content, drafts: drafts.rows, plans: plans.rows, stamps: plans.stamps });
+    }
+    case "draft_reschedule_started":
+      return withContent(state, {
+        ...content,
+        rescheduling: { ...content.rescheduling, [action.draftId]: true },
+      });
+    case "draft_reschedule_finished": {
+      if (content.rescheduling[action.draftId] === undefined) return state;
+      const { [action.draftId]: _done, ...rescheduling } = content.rescheduling;
+      return withContent(state, { ...content, rescheduling });
     }
     case "accounts_loaded": {
       const accounts = loadTable(content.accounts, content.stamps, action.seq, action.accounts);

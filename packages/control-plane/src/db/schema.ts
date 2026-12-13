@@ -499,6 +499,7 @@ export const routines = pgTable(
     name: text("name").notNull(),
     instruction: text("instruction").notNull(),
     triggers: jsonb("triggers").$type<StoredTrigger[]>().notNull().default([]),
+    timezone: text("timezone").notNull().default("Asia/Shanghai"),
     onFailure: text("on_failure").$type<OnFailure>().notNull().default("stop_and_tell"),
     groupId: text("group_id").references(() => groups.id, { onDelete: "cascade" }),
     purpose: text("purpose").$type<ModelPurpose>().notNull().default("plan"),

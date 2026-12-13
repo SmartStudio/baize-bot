@@ -39,5 +39,26 @@ describe("RoutineOfferCard", () => {
     expect(html, "用户自己要的例行，不能说成主助理看他常这么做").not.toContain("常这么做");
     expect(html).toContain("点「加上」之后它到点自己跑");
     expect(html).toContain("每周五 18:00");
+    expect(html).toContain('data-testid="routine-offer-timezone-select"');
+    expect(html).toContain('<option value="Asia/Shanghai" selected="">');
+  });
+
+  it("例行确认卡时区默认跟随浏览器时区", () => {
+    const original = Intl.DateTimeFormat;
+    const stub = vi.fn(function (locale?: Intl.LocalesArgument, options?: Intl.DateTimeFormatOptions) {
+      if (options?.timeZone !== undefined) return new original(locale, options);
+      return { resolvedOptions: () => ({ timeZone: "America/New_York" }) } as unknown as Intl.DateTimeFormat;
+    });
+    vi.stubGlobal("Intl", { ...Intl, DateTimeFormat: stub });
+    try {
+      const html = renderToStaticMarkup(
+        <MemoryRouter>
+          <RoutineOfferCard message={offer} />
+        </MemoryRouter>,
+      );
+      expect(html).toContain('<option value="America/New_York" selected="">');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

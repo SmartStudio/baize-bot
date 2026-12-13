@@ -1,11 +1,12 @@
 import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Plus, Repeat, ShieldCheck } from "lucide-react";
-import type { Message, RoutineBoundary } from "@baize/shared";
+import { TimeZone, type Message, type RoutineBoundary } from "@baize/shared";
 import { useApp } from "../../state/app.js";
 import { shelfRow } from "../../state/stamped.js";
 import { describeCron } from "../routines/cron.js";
 import { assistantGroupOf, editPrefill, prefillState } from "../routines/prefill.js";
+import { browserTimeZone, timeZoneOptionsOf } from "../routines/timezone.js";
 import { pathOf } from "../../routes/screen.js";
 
 const BOUNDARY_TEXT: Record<RoutineBoundary, string> = {
@@ -20,6 +21,7 @@ export const RoutineOfferCard = ({ message }: { message: Message }) => {
   const navigate = useNavigate();
   const [sent, setSent] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  const [timezone, setTimezone] = useState<TimeZone>(browserTimeZone);
   // 同一个事件循环里连点两下时 sent 还没来得及渲染成 disabled，靠这个同步的闩挡住第二下。
   const latch = useRef(false);
 
@@ -54,7 +56,7 @@ export const RoutineOfferCard = ({ message }: { message: Message }) => {
     setSent(true);
     setFailure(null);
     void actions
-      .decideRoutineOffer(message.id, decision)
+      .decideRoutineOffer(message.id, decision, decision === "add" ? timezone : undefined)
       .catch((cause: unknown) =>
         setFailure(
           `${decision === "add" ? "没加上" : "没撤下"}：${cause instanceof Error ? cause.message : "请求失败"}`,
@@ -80,6 +82,22 @@ export const RoutineOfferCard = ({ message }: { message: Message }) => {
       <dl className="offer-kv">
         <dt>什么时候</dt>
         <dd data-testid="routine-offer-when">{describeCron(body.cron)}</dd>
+        <dt>时区</dt>
+        <dd className="routine-offer-timezone" data-testid="routine-offer-timezone">
+          <select
+            aria-label="时区"
+            data-testid="routine-offer-timezone-select"
+            value={timezone}
+            disabled={sent}
+            onChange={(e) => setTimezone(TimeZone.parse(e.target.value))}
+          >
+            {timeZoneOptionsOf(timezone).map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </dd>
         <dt>做什么</dt>
         <dd data-testid="routine-offer-what">{body.instruction}</dd>
         <dt>放在哪</dt>

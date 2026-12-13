@@ -3,6 +3,7 @@ import { McpHttpUrl } from "./mcp-discovery.js";
 import { LiveId } from "./live-id.js";
 import { LiveSession } from "./live.js";
 import { PokerTableView } from "./poker.js";
+import { DEFAULT_TIMEZONE, TimeZone } from "./timezone.js";
 import {
   Account,
   AttachmentId,
@@ -198,6 +199,17 @@ export type ReportMetricRequest = z.infer<typeof ReportMetricRequest>;
 // 之后这个群的所有接口都是 404。在途的活停下、挂着的审批失效、例行停下、打着的那手作废。已经解散的再点一次照样 204。
 // 单聊（含主助理的）409，要删就删 Bot。别人的、不存在的 404。成功推 group_archived。
 // POST /api/groups/:id/seen  用户打开了这个群或它的项目页，群里已结束未看的例行运行全记成看过（D3）。回 204。别人的群 404。
+// POST /api/groups/:id/stop  一键停止当前回合，并级联停掉在途 run、排队交接、换电脑接续与挂着的审批。
+// 无请求体，单聊和多 Bot 群都可以停；牌桌群 409；别人的、不存在的、已解散或成员删空的群 404。
+// 没有进行中的活时幂等返回 200（stopped: false, cancelledRuns: 0, expiredApprovals: 0）。
+export const StopGroupResponse = z
+  .object({
+    stopped: z.boolean(),
+    cancelledRuns: z.number().int().nonnegative(),
+    expiredApprovals: z.number().int().nonnegative(),
+  })
+  .strict();
+export type StopGroupResponse = z.infer<typeof StopGroupResponse>;
 
 // GET /api/groups/:id/messages?before=<messageId>&limit=50  按时间正序返回。
 // approval 和 handoff 类消息的正文只有一个 id，状态在 Approval 或 Handoff 上，所以这一页引用到的都跟着一起回，
@@ -238,6 +250,53 @@ export const DecideDraftRequest = z.discriminatedUnion("decision", [
 ]);
 export type DecideDraftRequest = z.infer<typeof DecideDraftRequest>;
 export const DecideDraftResponse = z.object({ draft: Draft });
+
+// PATCH /api/drafts/:id/schedule 调整草稿定时或取消定时（null）。只改 scheduledAt，不动内容与审批指纹。
+export const RescheduleDraftRequest = z
+  .object({
+    scheduledAt: Timestamp.nullable(),
+    expectedScheduledAt: Timestamp.nullable().optional(),
+  })
+  .strict();
+export type RescheduleDraftRequest = z.infer<typeof RescheduleDraftRequest>;
+export const RescheduleDraftResponse = z.object({ draft: Draft });
+export type RescheduleDraftResponse = z.infer<typeof RescheduleDraftResponse>;
+
+export const CALENDAR_MAX_RANGE_DAYS = 93;
+export const CALENDAR_MAX_ITEMS = 500;
+const CALENDAR_MAX_RANGE_MS = CALENDAR_MAX_RANGE_DAYS * 86_400_000;
+
+export const CalendarDraftsQuery = z
+  .object({
+    from: Timestamp,
+    to: Timestamp,
+    groupId: GroupId.optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    const fromMs = Date.parse(value.from);
+    const toMs = Date.parse(value.to);
+    if (toMs < fromMs) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["to"], message: "结束时间不能早于开始时间" });
+      return;
+    }
+    if (toMs - fromMs > CALENDAR_MAX_RANGE_MS) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["to"],
+        message: `日历查询跨度不能超过 ${CALENDAR_MAX_RANGE_DAYS} 天`,
+      });
+    }
+  });
+export type CalendarDraftsQuery = z.infer<typeof CalendarDraftsQuery>;
+
+export const CalendarDraftsResponse = z
+  .object({
+    drafts: z.array(Draft).max(CALENDAR_MAX_ITEMS),
+    truncated: z.boolean(),
+  })
+  .strict();
+export type CalendarDraftsResponse = z.infer<typeof CalendarDraftsResponse>;
 
 // POST /api/plans/:id/approve 一次批准整份计划。
 export const ApprovePlanRequest = z
@@ -286,6 +345,7 @@ export const CreateRoutineRequest = z.object({
   name: z.string().min(1).max(40),
   instruction: z.string().min(1).max(4000),
   triggers: z.array(TriggerInput).max(10),
+  timezone: TimeZone.default(DEFAULT_TIMEZONE),
   onFailure: OnFailure,
   groupId: GroupId.nullable().optional(),
   purpose: ModelPurpose.optional(),
@@ -311,7 +371,9 @@ export type UpdateRoutineRequest = z.infer<typeof UpdateRoutineRequest>;
 // POST /api/messages/:id/routine-offer  例行确认卡点「加上」或「不要」。消息不是 routine_offer 404，已有结论 409。
 // add 按卡上的字段建例行（状态 on），把卡的 status 改成 added、routineId 指向它并重推那条 message，再推 routine_updated；
 // 执行者不在目标项目群里 400，卡留在 offered。dismiss 只改 status，routine 回 null。
-export const DecideRoutineOfferRequest = z.object({ decision: z.enum(["add", "dismiss"]) }).strict();
+export const DecideRoutineOfferRequest = z
+  .object({ decision: z.enum(["add", "dismiss"]), timezone: TimeZone.optional() })
+  .strict();
 export type DecideRoutineOfferRequest = z.infer<typeof DecideRoutineOfferRequest>;
 export const DecideRoutineOfferResponse = z.object({ message: Message, routine: Routine.nullable() });
 export type DecideRoutineOfferResponse = z.infer<typeof DecideRoutineOfferResponse>;

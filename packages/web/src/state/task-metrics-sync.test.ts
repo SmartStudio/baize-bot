@@ -98,7 +98,7 @@ const setup = (initialTask = makeTask(["已有指标"])) => {
   const scope: Pick<Scope, "api" | "put" | "session"> = {
     api,
     put,
-    session: { id: 1 as SessionId, api, signal: new AbortController().signal, flights: new Map() },
+    session: { id: 1 as SessionId, api, signal: new AbortController().signal, flights: new Map(), stops: new Map() },
   };
   const pushTask = (task: TopicTask) => {
     taskPushes.pushed(task.id);

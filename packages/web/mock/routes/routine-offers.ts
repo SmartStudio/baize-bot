@@ -1,4 +1,4 @@
-import { BotId, DecideRoutineOfferRequest, GroupId, Routine } from "@baize/shared";
+import { BotId, DEFAULT_TIMEZONE, DecideRoutineOfferRequest, GroupId, Routine } from "@baize/shared";
 import { z } from "zod";
 import {
   appendMessage,
@@ -99,6 +99,7 @@ export const routineOfferRoutes: Route = async ({ req, res, path, method, push }
       name: body.name,
       instruction: body.instruction,
       triggers: [{ kind: "cron", expr: body.cron }],
+      timezone: parsed.data.timezone ?? DEFAULT_TIMEZONE,
       onFailure: "stop_and_tell",
       groupId: body.groupId,
       purpose: body.purpose,

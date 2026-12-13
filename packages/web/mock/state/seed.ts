@@ -1,6 +1,7 @@
 import {
   Bot,
   BotId,
+  DEFAULT_TIMEZONE,
   Group,
   Message,
   Routine,
@@ -22,6 +23,7 @@ import {
   TEAM_GROUP_ID,
   TEAM_TASK_ID,
   accounts,
+  activeGroupRuns,
   computerChoices,
   computerStatus,
   removedComputers,
@@ -33,6 +35,7 @@ import {
   bots,
   checkedAt,
   groupIdByBotId,
+  groupRunGenerations,
   groups,
   grants,
   handoffAcceptance,
@@ -280,8 +283,10 @@ export const reseed = (): void => {
   // 上一条用例可能还有一次运行停在等结论上。不给它一个结论那个 Promise 永远不落地，进程里就攒下一堆停住的运行。
   for (const wake of waiters.values()) wake("rejected");
   waiters.clear();
-  for (const wake of handoffWaiters.values()) wake();
+  for (const entry of handoffWaiters.values()) entry.wake();
   handoffWaiters.clear();
+  groupRunGenerations.clear();
+  activeGroupRuns.clear();
   handoffAcceptance.automatic = true;
   approvals.clear();
   grants.clear();
@@ -393,6 +398,7 @@ export const reseed = (): void => {
       name: "每日工单早报",
       instruction: "汇总昨天的新工单，按紧急度排序，发我一份摘要。标准问题直接按话术回复；退款、改交期停下来等我。",
       triggers: [{ kind: "cron", expr: "0 9 * * 1-5" }],
+      timezone: DEFAULT_TIMEZONE,
       onFailure: "stop_and_tell",
       groupId: null,
       purpose: "plan",

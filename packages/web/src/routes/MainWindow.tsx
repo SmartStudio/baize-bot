@@ -498,6 +498,10 @@ export const MainWindow = () => {
             }}
             onOpenTask={() => setTaskOpenFor(groupId)}
             computerChoices={computerChoices}
+            stopping={ready.stoppingGroups[conversation.groupId] === true}
+            onStop={async (target) => {
+              await actions.stopGroup(target);
+            }}
             botPanelOpen={botPanelShown}
             onToggleBotPanel={() => {
               // 主动要看设置，就把占着右栏的检查器让出来。
@@ -554,6 +558,9 @@ export const MainWindow = () => {
             cards={{ content: ready.content, actions: contentActions, lookup }}
             onSend={actions.sendMessage}
             onDecide={actions.decideApproval}
+            onRescheduleDraft={actions.rescheduleDraft}
+            onLoadCalendarDrafts={actions.loadCalendarDrafts}
+            calendarRefreshKey={ready.todayVersion}
             onOpenGroup={openGroupPage}
             onArchive={actions.archiveGroup}
             onUpdateMetrics={actions.setMetricSources}
@@ -585,6 +592,9 @@ export const MainWindow = () => {
             cards={{ content: ready.content, actions: contentActions, lookup }}
             onSend={actions.sendMessage}
             onDecide={actions.decideApproval}
+            onRescheduleDraft={actions.rescheduleDraft}
+            onLoadCalendarDrafts={actions.loadCalendarDrafts}
+            calendarRefreshKey={ready.todayVersion}
             onOpenGroup={openGroupPage}
             onOpenAccounts={() => setOverlay("accounts")}
             onCreateTable={async (requestId) => openProjectPage(await actions.createPokerTable(requestId))}

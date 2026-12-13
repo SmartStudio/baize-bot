@@ -3,6 +3,7 @@ import {
   BotId,
   CreateGroupRequest,
   DecideApprovalRequest,
+  GroupId,
   metricKeyOf,
   SendMessageRequest,
   UpdateTaskRequest,
@@ -32,8 +33,10 @@ import {
   canGrant,
   contentIn,
   currentGeneration,
+  groupGeneration,
   settleApproval,
   settleLatestPending,
+  stopGroupRun,
   streamBotReply,
   tasks,
   voidLatestPendingForBot,
@@ -41,6 +44,7 @@ import {
   type ApprovalDecision,
 } from "../state.js";
 import { defined, readBody, send, type Route } from "./http.js";
+import { clearActiveTurn } from "./test.js";
 
 const DECISION_WORDS = new Map<string, ApprovalDecision>([
   ["批准", "approved"],
@@ -149,6 +153,17 @@ export const groupRoutes: Route = async ({ req, res, url, path, method, push }) 
     return true;
   }
 
+  const stopMatch = /^\/api\/groups\/([^/]+)\/stop$/.exec(path);
+  if (stopMatch !== null && method === "POST") {
+    const rawGroupId = decodeURIComponent(stopMatch[1] ?? "");
+    const parsedId = GroupId.safeParse(rawGroupId);
+    const group = parsedId.success ? groups.get(parsedId.data) : undefined;
+    if (group === undefined) send(res, 404, { error: "没有这个对象" });
+    else if (pokerTables.has(group.id)) send(res, 409, { error: "牌桌里请用按钮出牌" });
+    else send(res, 200, stopGroupRun(group.id, push, clearActiveTurn));
+    return true;
+  }
+
   const messagesMatch = /^\/api\/groups\/([^/]+)\/messages$/.exec(path);
   if (messagesMatch !== null) {
     const rawGroupId = messagesMatch[1];
@@ -203,10 +218,11 @@ export const groupRoutes: Route = async ({ req, res, url, path, method, push }) 
               const assigned = mentions[0] === responder ? assignTask(groupId, responder) : null;
               if (assigned !== null) push({ type: "task_updated", task: assigned });
               const run = currentGeneration();
+              const groupGen = groupGeneration(groupId);
               (async () => {
                 for (const botId of responders) {
-                  // 重置之后上一轮还没轮到的 Bot 不再开口，不然话会落进下一个用例的群里。
-                  if (currentGeneration() !== run) return;
+                  // 重置或手动停止之后还没轮到的 Bot 不再开口。
+                  if (currentGeneration() !== run || groupGeneration(groupId) !== groupGen) return;
                   await streamBotReply(groupId, botId, text, push);
                 }
               })().catch((cause: unknown) => {

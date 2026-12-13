@@ -449,7 +449,7 @@ export function nextItems(
 export function nextRoutineAt(routine: typeof routines.$inferSelect, now: Date): Date | null {
   const times = routine.triggers.flatMap((trigger) => {
     if (trigger.kind !== "cron") return [];
-    const at = nextMoment(trigger.expr, now);
+    const at = nextMoment(trigger.expr, now, routine.timezone);
     return at === null ? [] : [at];
   });
   return times.toSorted((left, right) => left.getTime() - right.getTime())[0] ?? null;

@@ -1,0 +1,1 @@
+ALTER TABLE "routines" ADD COLUMN "timezone" text DEFAULT 'Asia/Shanghai' NOT NULL;

@@ -379,3 +379,14 @@
   color: var(--danger);
   font: var(--type-caption);
 }
+
+.routine-row-timezone {
+  display: block;
+  color: var(--fg-4);
+  font: var(--type-caption);
+  overflow-wrap: anywhere;
+}
+
+.routine-offer-timezone select {
+  max-width: 100%;
+}

@@ -9984,6 +9984,50 @@ describe("运行器的临时帮手 call_helper", () => {
       release();
     }
   });
+
+  it("帮手挂在审批上时取消 run 会立即级联中止，不再继续跑后续模型回合", async () => {
+    const helperOutsideDir = mkdtempSync(join(tmpdir(), "baize-helper-cancel-"));
+    const outsideFile = join(helperOutsideDir, "outside.txt");
+    writeFileSync(outsideFile, "外部内容", "utf8");
+    const helperRequests: ChatCompletionRequest[] = [];
+    let mainRequests = 0;
+    try {
+      const h = await startHarness({
+        bots: ["bot-1"],
+        role: "assistant",
+        extensionTools: [],
+        script: withHelper(
+          (req) => {
+            mainRequests += 1;
+            if (isFollowUpTurn(req)) return { textChunks: ["不该继续"], usage: { input: 900, output: 8 } };
+            return callTool("call_helper", HELPER_ARGS);
+          },
+          [
+            callTool("read", { path: outsideFile }, "helper-read-1"),
+            { textChunks: ["帮手不该继续"], usage: { input: 300, output: 10 } },
+          ],
+          helperRequests,
+        ),
+      });
+
+      const running = h.runner.prompt(promptMessage("bot-1", "run-helper-cancel", "查版本"));
+      await until(() => h.sent.some((message) => message.type === "approval_request"), "帮手发出审批请求");
+
+      h.runner.cancel({ lane: { botId: BotId.parse("bot-1"), groupId: GroupId.parse("group-1") }, epoch: 2 });
+      const outcome = await Promise.race([
+        running.then(() => "settled" as const),
+        delay(5000).then(() => "timeout" as const),
+      ]);
+
+      expect(outcome, "取消后帮手与主助理一起退出").toBe("settled");
+      expect(runDoneIds(h)).toEqual([]);
+      expect(h.sent.filter((message) => message.type === "approval_abandoned")).toEqual([]);
+      expect(helperRequests, "帮手在审批过期后不再发下一轮模型请求").toHaveLength(1);
+      expect(mainRequests, "主助理在帮手被取消后不再发下一轮模型请求").toBe(1);
+    } finally {
+      rmSync(helperOutsideDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("运行器的例行边界", () => {

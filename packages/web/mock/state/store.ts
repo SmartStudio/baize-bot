@@ -111,8 +111,18 @@ export const advanceGeneration = (): void => {
   generation += 1;
 };
 
+export const groupRunGenerations = new Map<string, number>();
+export const activeGroupRuns = new Map<string, number>();
+
+export const groupGeneration = (groupId: string): number => groupRunGenerations.get(groupId) ?? 0;
+export const bumpGroupGeneration = (groupId: string): number => {
+  const next = groupGeneration(groupId) + 1;
+  groupRunGenerations.set(groupId, next);
+  return next;
+};
+
 export const waiters = new Map<string, (decision: ApprovalDecision) => void>();
-export const handoffWaiters = new Map<string, () => void>();
+export const handoffWaiters = new Map<string, { readonly groupId: string; readonly wake: () => void }>();
 export const handoffAcceptance: { automatic: boolean } = { automatic: true };
 
 export const HUES: BotHue[] = ["coral", "tangerine", "lime", "mint", "sky", "violet", "pink"];

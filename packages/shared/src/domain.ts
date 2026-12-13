@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { MAX_DRAFT_IMAGES } from "./draft-images.js";
 import { MAX_ROUTINE_RUNS } from "./retention.js";
+import { DEFAULT_TIMEZONE, TimeZone } from "./timezone.js";
 import { ToolView } from "./tool-view.js";
 
 // 对象模型。依据 spec/规格.md 第二节，这里是各对象「现在」的形状。每个对象一个 zod schema，类型从 schema 推导。
@@ -754,6 +755,12 @@ export const DraftStatus = z.enum([
   "failed",
 ]);
 export type DraftStatus = z.infer<typeof DraftStatus>;
+export const SCHEDULABLE_DRAFT_STATUSES = ["pending", "approved"] as const satisfies readonly DraftStatus[];
+export type SchedulableDraftStatus = (typeof SCHEDULABLE_DRAFT_STATUSES)[number];
+export type NonSchedulableDraftStatus = Exclude<DraftStatus, SchedulableDraftStatus>;
+export function isSchedulableDraftStatus(status: DraftStatus): status is SchedulableDraftStatus {
+  return status === "pending" || status === "approved";
+}
 export const DraftKind = z.enum(["post", "reply"]);
 export type DraftKind = z.infer<typeof DraftKind>;
 
@@ -896,6 +903,7 @@ export const Routine = z.object({
   name: z.string().min(1),
   instruction: z.string(),
   triggers: z.array(Trigger),
+  timezone: TimeZone.default(DEFAULT_TIMEZONE),
   onFailure: OnFailure,
   state: RoutineState,
   boundary: RoutineBoundary,
