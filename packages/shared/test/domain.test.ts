@@ -277,6 +277,17 @@ describe("domain schemas reject illegal states", () => {
     expect(patched.goal, "不带就是不带，不补 null，控制面据此保留原来对的那个").toEqual(goal);
     expect(UpdateTaskRequest.parse({ goal: { ...goal, metric: null } }).goal?.metric).toBeNull();
     expect(UpdateTaskRequest.safeParse({ goal: { ...goal, extra: 1 } }).success, "还是严格的").toBe(false);
+    expect(
+      UpdateTaskRequest.parse({
+        metricSources: [{ kind: "reported", platform: "xiaohongshu", label: "新指标" }],
+        goalMetricRebind: { from: "reported:原指标", to: "reported:新指标" },
+      }).goalMetricRebind,
+    ).toEqual({ from: "reported:原指标", to: "reported:新指标" });
+    expect(
+      UpdateTaskRequest.safeParse({ goal, goalMetricRebind: { from: "reported:原指标", to: null } }).success,
+      "goal 与 goalMetricRebind 不能同时提交",
+    ).toBe(false);
+    expect(UpdateTaskRequest.safeParse({ goalMetricRebind: { from: "", to: null } }).success).toBe(false);
   });
 
   it("建队卡最多请 5 个人：项目群上限 6 个 Bot，主助理自己占一个；卡正文和上行报文同一条线", () => {

@@ -1,6 +1,15 @@
 import { useState, type FormEvent } from "react";
 import { Pin, Target } from "lucide-react";
-import { metricKeyOf, ProjectGoal, type Bot, type BotId, type ChecklistItem, type TopicTask } from "@baize/shared";
+import {
+  metricKeyOf,
+  ProjectGoal,
+  type Bot,
+  type BotId,
+  type ChecklistItem,
+  type MetricKey,
+  type TopicTask,
+} from "@baize/shared";
+import type { GoalPatch } from "../api/client.js";
 import { TaskRefreshFailed, useApp } from "../state/app.js";
 import { goalProgressOf, goalText, metricNameOf } from "../state/project.js";
 import { BotAvatar } from "./BotAvatar.js";
@@ -22,14 +31,39 @@ const localInputOf = (iso: string): string => {
 
 // 本地分钟串存不下秒、毫秒和夏令时回拨时的偏移，截止没动过就原样存回服务端给的那份。
 type DueDraft = { kind: "kept"; dueAt: string | null } | { kind: "edited"; input: string };
-type GoalDraft = { target: string; unit: string; due: DueDraft; metric: string | null };
+export type MetricDraft = { readonly kind: "kept" } | { readonly kind: "edited"; readonly metric: MetricKey | null };
+export type GoalDraft = { target: string; unit: string; due: DueDraft; metric: MetricDraft };
 
-const draftOf = (task: TopicTask): GoalDraft => ({
+const draftOf = (): GoalDraft => ({
+  target: "",
+  unit: "",
+  due: { kind: "kept", dueAt: null },
+  metric: { kind: "kept" },
+});
+
+const initialDraftOf = (task: TopicTask): GoalDraft => ({
+  ...draftOf(),
   target: task.goal === null ? "" : String(task.goal.target),
   unit: task.goal?.unit ?? "",
   due: { kind: "kept", dueAt: task.goal?.dueAt ?? null },
-  metric: task.goal === null ? (task.metrics[0]?.key ?? null) : task.goal.metric,
 });
+
+export const resolveGoalMetric = (
+  task: Pick<TopicTask, "goal" | "metricSources">,
+  draft: MetricDraft,
+): MetricKey | null => {
+  const candidate =
+    draft.kind === "edited"
+      ? draft.metric
+      : task.goal !== null
+        ? task.goal.metric
+        : task.metricSources[0] !== undefined
+          ? metricKeyOf(task.metricSources[0])
+          : null;
+  return candidate !== null && task.metricSources.some((source) => metricKeyOf(source) === candidate)
+    ? candidate
+    : null;
+};
 
 const switchedNameOf = (task: TopicTask, metric: string | null): string | null => {
   if (task.goal === null || metric === task.goal.metric) return null;
@@ -47,18 +81,27 @@ const dueAtOf = (due: DueDraft): { dueAt: string | null } | { error: string } =>
   return Number.isNaN(at.getTime()) ? { error: "截止时间看不懂" } : { dueAt: at.toISOString() };
 };
 
-const parseGoal = (draft: GoalDraft): { goal: ProjectGoal } | { error: string } => {
+export const parseGoalPatch = (
+  task: Pick<TopicTask, "goal" | "metricSources">,
+  draft: GoalDraft,
+): { goal: GoalPatch } | { error: string } => {
   const due = dueAtOf(draft.due);
   if ("error" in due) return due;
   const parsed = ProjectGoal.safeParse({
     target: Number(draft.target),
     unit: draft.unit.trim(),
     dueAt: due.dueAt,
-    metric: draft.metric,
+    metric: resolveGoalMetric(task, draft.metric),
   });
-  if (parsed.success) return { goal: parsed.data };
-  const field = parsed.error.issues[0]?.path[0];
-  return { error: field === "unit" ? "单位写 1 到 8 个字" : "目标数得是正整数" };
+  if (!parsed.success) {
+    const field = parsed.error.issues[0]?.path[0];
+    return { error: field === "unit" ? "单位写 1 到 8 个字" : "目标数得是正整数" };
+  }
+  if (task.goal !== null && draft.metric.kind === "kept") {
+    const { metric: _kept, ...rest } = parsed.data;
+    return { goal: rest };
+  }
+  return { goal: parsed.data };
 };
 
 // 保存中整张表单和卡头的目标按钮都锁住：存的是点下那一刻的草稿，之后再改会被收起表单静悄悄丢掉。
@@ -77,10 +120,11 @@ type GoalEditorProps = {
 
 const GoalEditor = ({ task, saving, onEditing, onRefreshFailed }: GoalEditorProps) => {
   const { actions } = useApp();
-  const [draft, setDraft] = useState(() => draftOf(task));
+  const [draft, setDraft] = useState(() => initialDraftOf(task));
   const [error, setError] = useState<string | null>(null);
-  const switched = switchedNameOf(task, draft.metric);
-  const save = async (goal: ProjectGoal | null) => {
+  const selectedMetric = resolveGoalMetric(task, draft.metric);
+  const switched = switchedNameOf(task, selectedMetric);
+  const save = async (goal: GoalPatch | null) => {
     onEditing("saving");
     setError(null);
     try {
@@ -98,7 +142,7 @@ const GoalEditor = ({ task, saving, onEditing, onRefreshFailed }: GoalEditorProp
   };
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    const parsed = parseGoal(draft);
+    const parsed = parseGoalPatch(task, draft);
     if ("error" in parsed) setError(parsed.error);
     else void save(parsed.goal);
   };
@@ -144,8 +188,13 @@ const GoalEditor = ({ task, saving, onEditing, onRefreshFailed }: GoalEditorProp
           <select
             data-testid="task-goal-metric"
             disabled={saving}
-            value={draft.metric ?? ""}
-            onChange={(event) => setDraft({ ...draft, metric: event.target.value === "" ? null : event.target.value })}
+            value={selectedMetric ?? ""}
+            onChange={(event) =>
+              setDraft({
+                ...draft,
+                metric: { kind: "edited", metric: event.target.value === "" ? null : event.target.value },
+              })
+            }
           >
             {task.metricSources.map((source) => (
               <option key={metricKeyOf(source)} value={metricKeyOf(source)}>

@@ -341,6 +341,111 @@ describe("一个项目挂多个指标", () => {
       s.close();
     }
   });
+
+  it("PATCH 传 goalMetricRebind 只在原指标仍被追踪且目标存在时改绑或解绑，不覆盖并发修改的目标数、期限和清除状态", async () => {
+    const s = await session();
+    try {
+      const { group, task } = await startProject(s, OFFER);
+      const github = await addAccount(s, "github");
+      const stars = { kind: "github_stars", accountId: github, repo: "acme/keep" } as const;
+      const oldRep = { kind: "reported", platform: "xiaohongshu", label: "原指标" } as const;
+      const otherRep = { kind: "reported", platform: "xiaohongshu", label: "其他指标" } as const;
+      const newRep = { kind: "reported", platform: "xiaohongshu", label: "新指标" } as const;
+
+      expect(
+        (
+          await s.client.patch(`/api/tasks/${task.id}`, {
+            metricSources: [oldRep, otherRep, stars],
+            goal: { target: 1000, unit: "星", dueAt: null, metric: "reported:原指标" },
+          })
+        ).status,
+      ).toBe(200);
+
+      expect(
+        (
+          await s.client.patch(`/api/tasks/${task.id}`, {
+            goal: { target: 2000, unit: "粉", dueAt: "2030-12-31T16:00:00.000Z" },
+          })
+        ).status,
+      ).toBe(200);
+
+      const renamed = await s.client.patch(`/api/tasks/${task.id}`, {
+        metricSources: [newRep, otherRep, stars],
+        goalMetricRebind: { from: "reported:原指标", to: "reported:新指标" },
+      });
+      expect(renamed.status).toBe(200);
+      expect((await taskOf(s.client, group.id)).goal).toEqual({
+        target: 2000,
+        unit: "粉",
+        dueAt: "2030-12-31T16:00:00.000Z",
+        metric: "reported:新指标",
+      });
+
+      expect(
+        (
+          await s.client.patch(`/api/tasks/${task.id}`, {
+            goal: { target: 3000, unit: "粉", dueAt: "2030-12-31T16:00:00.000Z" },
+          })
+        ).status,
+      ).toBe(200);
+
+      const removed = await s.client.patch(`/api/tasks/${task.id}`, {
+        metricSources: [otherRep, stars],
+        goalMetricRebind: { from: "reported:新指标", to: null },
+      });
+      expect(removed.status).toBe(200);
+      const afterRemove = await taskOf(s.client, group.id);
+      expect(afterRemove.metricSources).toEqual([otherRep, stars]);
+      expect(afterRemove.goal).toEqual({
+        target: 3000,
+        unit: "粉",
+        dueAt: "2030-12-31T16:00:00.000Z",
+        metric: null,
+      });
+
+      expect(
+        (
+          await s.client.patch(`/api/tasks/${task.id}`, {
+            goal: { target: 4000, unit: "粉", dueAt: null, metric: "reported:其他指标" },
+          })
+        ).status,
+      ).toBe(200);
+      const untouched = await s.client.patch(`/api/tasks/${task.id}`, {
+        metricSources: [otherRep],
+        goalMetricRebind: { from: "github_stars:acme/keep", to: null },
+      });
+      expect(untouched.status).toBe(200);
+      expect((await taskOf(s.client, group.id)).goal).toEqual({
+        target: 4000,
+        unit: "粉",
+        dueAt: null,
+        metric: "reported:其他指标",
+      });
+
+      const badRebind = await s.client.patch(`/api/tasks/${task.id}`, {
+        metricSources: [otherRep],
+        goalMetricRebind: { from: "reported:其他指标", to: "reported:不存在" },
+      });
+      expect(badRebind.status).toBe(400);
+      expect((await taskOf(s.client, group.id)).goal?.metric).toBe("reported:其他指标");
+
+      const both = await s.client.patch(`/api/tasks/${task.id}`, {
+        goal: { target: 4000, unit: "粉", dueAt: null, metric: "reported:其他指标" },
+        goalMetricRebind: { from: "reported:其他指标", to: null },
+      });
+      expect(both.status).toBe(400);
+
+      expect((await s.client.patch(`/api/tasks/${task.id}`, { goal: null })).status).toBe(200);
+      const rebindCleared = await s.client.patch(`/api/tasks/${task.id}`, {
+        metricSources: [],
+        goalMetricRebind: { from: "reported:其他指标", to: null },
+      });
+      expect(rebindCleared.status).toBe(200);
+      expect((await taskOf(s.client, group.id)).goal).toBeNull();
+    } finally {
+      s.close();
+    }
+  });
 });
 
 describe("手动记数", () => {
