@@ -10,7 +10,7 @@ import { reduceRoutines } from "./routines.js";
 import { reduceSettings } from "./settings.js";
 import { reduceSkills } from "./skills.js";
 import { emptyShelf, type Seq } from "./stamped.js";
-import type { Action, AppState, Conversation, ReadyState } from "./types.js";
+import type { Action, AppState, Conversation, LoadKey, LoadStatus, ReadyState } from "./types.js";
 
 const enteredState = (action: Extract<Action, { type: "ready" }>): ReadyState => {
   const { session, user, bots, groups, tools, settings, usage } = action;
@@ -64,6 +64,7 @@ const enteredState = (action: Extract<Action, { type: "ready" }>): ReadyState =>
     reconnectedAt: 0 as Seq,
     messagesLoadedAt: {},
     messageEdges: {},
+    liveMessageWindows: {},
     messageGaps: {},
     deletedBotIds: [],
     toolsUnsynced: [],
@@ -90,14 +91,20 @@ export const reduce = (state: AppState, action: Action): AppState => {
   if (action.type === "today_version_bumped") return { ...state, todayVersion: state.todayVersion + 1 };
   if (action.type === "notice_unread") return { ...state, unreadNotices: state.unreadNotices + 1 };
   if (action.type === "notices_read") return state.unreadNotices === 0 ? state : { ...state, unreadNotices: 0 };
-  if (action.type === "push_reconnected")
+  if (action.type === "push_reconnected") {
+    const loads: Partial<Record<LoadKey, LoadStatus>> = { ...state.loads };
+    for (const key of Object.keys(loads) as LoadKey[]) {
+      if (key.startsWith("messages:") && loads[key] === "failed") delete loads[key];
+    }
     return {
       ...state,
+      loads,
       todayVersion: state.todayVersion + 1,
       groupsVersion: state.groupsVersion + 1,
       reconnectedAt: action.seq,
       messageGaps: rearmGaps(state.messageGaps),
     };
+  }
   if (action.type === "push_link") return { ...state, pushLink: action.link };
   if (action.type === "load_status") return { ...state, loads: { ...state.loads, [action.key]: action.status } };
   const groups = reduceGroups(state, action);

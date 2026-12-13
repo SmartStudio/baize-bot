@@ -4,10 +4,10 @@ import type { Db } from "../db/client.js";
 import { bots } from "../db/schema.js";
 import { newId } from "../ids.js";
 import { claimCounter, openSoloGroup } from "./bots.js";
+import { TABLE_ROLES } from "./live-groups.js";
 import { lockOwner } from "./runs.js";
 
-/** 牌桌上的角色：不进队伍页和 Bot 列表，只在牌桌里出现，config 照带。 */
-export const TABLE_ROLES: readonly BotRole[] = ["player", "host"];
+export { TABLE_ROLES };
 
 const roleOf = (preset: PokerPersona): BotRole => (preset === "laobai" ? "host" : "player");
 

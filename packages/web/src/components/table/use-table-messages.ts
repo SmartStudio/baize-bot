@@ -1,14 +1,18 @@
 import { useEffect } from "react";
-import type { GroupId, Message } from "@baize/shared";
-import { useApp } from "../../state/app.js";
+import type { GroupId, Message, MessageId } from "@baize/shared";
+import { useApp, type MessageWindow, type MessageWindowOptions } from "../../state/app.js";
 import type { Seq } from "../../state/stamped.js";
+import type { MessageEdge } from "../../state/types.js";
 
 const NONE: readonly Message[] = [];
 
 export type TableMessages = {
   messages: readonly Message[];
+  liveWindowIds: readonly MessageId[] | undefined;
   history: "loading" | "ready" | "failed";
+  edge: MessageEdge | undefined;
   retry: () => void;
+  loadWindow: (groupId: GroupId, options: MessageWindowOptions) => Promise<MessageWindow | undefined>;
 };
 
 // 牌桌页不走群页的历史拉取，右栏和老白的建议自己把这个群的消息拉回来。
@@ -24,11 +28,23 @@ export const useTableMessages = (groupId: GroupId): TableMessages => {
     if (signedIn && !loaded) void actions.loadMessages(groupId, reconnectedAt);
   }, [groupId, signedIn, loaded, reconnectedAt, actions]);
 
-  if (ready === null) return { messages: NONE, history: "loading", retry: () => undefined };
+  if (ready === null) {
+    return {
+      messages: NONE,
+      liveWindowIds: undefined,
+      history: "loading",
+      edge: undefined,
+      retry: () => undefined,
+      loadWindow: actions.loadMessagesWindow,
+    };
+  }
   const failed = ready.loads[`messages:${groupId}`] === "failed";
   return {
     messages: ready.messages.rows[groupId] ?? ready.messages.early[groupId] ?? NONE,
+    liveWindowIds: ready.liveMessageWindows[groupId]?.ids,
     history: loaded ? "ready" : failed ? "failed" : "loading",
+    edge: ready.messageEdges[groupId],
     retry: () => void actions.loadMessages(groupId, reconnectedAt),
+    loadWindow: actions.loadMessagesWindow,
   };
 };

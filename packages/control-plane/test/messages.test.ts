@@ -190,6 +190,55 @@ describe("读消息", () => {
     expect(oldest.hasMore, "翻到头了就没有更多").toBe(false);
   });
 
+  it("支持 around 和 after 锚定任意深度历史并严格按 viewer 隔离", async () => {
+    const owner = await makeUser(database.db);
+    const client = server.client();
+    expect((await client.login(owner.email, PASSWORD)).status).toBe(200);
+    const created = CreateBotResponse.parse(await (await client.post("/api/bots", {})).json());
+    const groupId = created.group.id;
+
+    const seededIds: MessageId[] = [];
+    let hiddenNeighborId: MessageId | null = null;
+    for (let i = 1; i <= 120; i += 1) {
+      const msg = await appendMessage(database.db, groupId, { kind: "user", text: `第${i}条` });
+      seededIds.push(msg.id);
+      if (i === 15) {
+        const hidden = await appendMessage(
+          database.db,
+          groupId,
+          { kind: "bot", botId: created.bot.id, text: "只给 Bot 看的邻居", streaming: false },
+          [{ kind: "bot", botId: created.bot.id }],
+        );
+        hiddenNeighborId = hidden.id;
+      }
+    }
+
+    const targetId = seededIds[14]!;
+    const centered = MessageListResponse.parse(
+      await (await client.get(`/api/groups/${groupId}/messages?around=${targetId}&limit=6`)).json(),
+    );
+    expect(centered.messages.map(textOf)).toEqual(["第13条", "第14条", "第15条", "第16条", "第17条", "第18条"]);
+    expect(centered.hasMore).toBe(true);
+    expect(centered.hasNewer).toBe(true);
+    expect(centered.messages.some((m) => m.id === hiddenNeighborId)).toBe(false);
+
+    const newer = MessageListResponse.parse(
+      await (
+        await client.get(`/api/groups/${groupId}/messages?after=${centered.messages.at(-1)!.id}&limit=110`)
+      ).json(),
+    );
+    expect(newer.messages[0]?.id).toBe(seededIds[18]);
+    expect(newer.messages.at(-1)?.id).toBe(seededIds[119]);
+    expect(newer.hasMore).toBe(true);
+    expect(newer.hasNewer).toBe(false);
+
+    const hiddenCursorRes = await client.get(`/api/groups/${groupId}/messages?around=${hiddenNeighborId}`);
+    expect(hiddenCursorRes.status).toBe(404);
+
+    const conflicted = await client.get(`/api/groups/${groupId}/messages?before=${targetId}&around=${targetId}`);
+    expect(conflicted.status).toBe(400);
+  });
+
   it("新群是空的", async () => {
     const { client, groupId } = await clientWithGroup();
     const page = MessageListResponse.parse(await (await client.get(`/api/groups/${groupId}/messages`)).json());

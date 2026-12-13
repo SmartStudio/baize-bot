@@ -3,7 +3,7 @@ import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { cancelGroupLanes, lockLaneComputers } from "../agent/place-run.js";
 import type { Db } from "../db/client.js";
 import { agentOutbox, approvals, groupMembers, groups, handoffs, messages, pokerTables, runs } from "../db/schema.js";
-import { appendMessage, failRunningToolCalls, settleStreamingText, type Tx } from "./messages.js";
+import { appendMessage, failRunningToolCalls, messageVisibleTo, settleStreamingText, type Tx } from "./messages.js";
 import { settleRoutineRun } from "./routines.js";
 import { toApproval } from "./rows.js";
 import { exclusiveBotRunsLock, lockOwner, lockSettlement } from "./runs.js";
@@ -179,6 +179,7 @@ export async function isRunStopped(db: Db | Tx, runId: RunId, groupId: GroupId):
     .where(
       and(
         eq(messages.groupId, groupId),
+        messageVisibleTo({ kind: "user" }),
         sql`${messages.createdAt} = (SELECT ${runs.endedAt} FROM ${runs} WHERE ${runs.id} = ${runId})`,
         sql`${messages.body} ->> 'kind' = 'system'`,
         sql`${messages.body} ->> 'text' = ${GROUP_STOPPED_NOTE}`,

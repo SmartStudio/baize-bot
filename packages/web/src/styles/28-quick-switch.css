@@ -74,6 +74,45 @@
   white-space: nowrap;
 }
 
+.quick-switch-message {
+  align-items: flex-start;
+}
+
+.quick-switch-message > svg {
+  margin-top: var(--space-1);
+}
+
+.quick-switch-message-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.quick-switch-message-snippet {
+  overflow: hidden;
+  color: var(--fg-1);
+  font: var(--type-body);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quick-switch-message-meta {
+  overflow: hidden;
+  color: var(--fg-4);
+  font: var(--type-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quick-switch-status {
+  margin: 0;
+  padding: var(--space-3) var(--space-5);
+  color: var(--fg-4);
+  font: var(--type-caption);
+}
+
 .quick-switch-empty {
   margin: 0;
   padding: var(--space-7) var(--space-5);

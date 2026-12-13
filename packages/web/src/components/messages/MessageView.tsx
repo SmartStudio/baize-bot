@@ -540,6 +540,7 @@ type MessageProps = {
   onDecidePreferenceOffer: DecidePreferenceOffer;
   onInspectTool: InspectTool;
   selectedToolId: MessageId | null;
+  highlightedMessageId?: MessageId | null;
   showSource: boolean;
   content: ContentBook;
   contentActions: ContentActions;
@@ -557,14 +558,22 @@ const MessageView = ({
   onDecidePreferenceOffer,
   onInspectTool,
   selectedToolId,
+  highlightedMessageId = null,
   showSource,
   content,
   contentActions,
   projectOfferActions,
 }: MessageProps) => {
   const body = message.body;
+  const highlighted = highlightedMessageId === message.id;
   return (
-    <div className="message" data-testid="message" data-kind={body.kind} data-message-id={message.id}>
+    <div
+      className={`message${highlighted ? " is-highlighted" : ""}`}
+      data-testid="message"
+      data-kind={body.kind}
+      data-message-id={message.id}
+      data-highlighted={highlighted ? "true" : undefined}
+    >
       {(() => {
         switch (body.kind) {
           case "user":
@@ -736,9 +745,16 @@ const folded = (message: Message) => message.body.kind === "tool_call" && messag
 
 export const TurnView = ({ turn, openTools, onToggleTools, ...props }: TurnProps) => {
   if (turn.kind === "system" && turn.message.body.kind === "system" && turn.message.body.tone === "error") {
+    const highlighted = props.highlightedMessageId === turn.message.id;
     return (
       <div className="turn turn-system">
-        <div className="message" data-testid="message" data-kind="system" data-message-id={turn.message.id}>
+        <div
+          className={`message${highlighted ? " is-highlighted" : ""}`}
+          data-testid="message"
+          data-kind="system"
+          data-message-id={turn.message.id}
+          data-highlighted={highlighted ? "true" : undefined}
+        >
           <div className="notice notice-error" data-testid="notice" data-tone="error">
             <TriangleAlert size={16} aria-hidden="true" />
             <div className="notice-body">

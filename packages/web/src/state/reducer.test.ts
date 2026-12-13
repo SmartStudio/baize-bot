@@ -105,4 +105,21 @@ describe("漏档单拉的恢复", () => {
     const reconnected = asReady(reduce(exhausted, { type: "push_reconnected", seq: next() }));
     expect(reconnected.messageGaps[messageId]).toMatchObject({ revision: 3, attempts: 0 });
   });
+
+  it("推送重连会清掉各群消息残留的 failed 状态，保留正在 loading 的群与其他桶的 failed", () => {
+    const next = createClock();
+    const OTHER_GROUP = GroupId.parse("grp_other");
+    let state = asReady(reduce({ status: "loading" }, ready(1)));
+    state = asReady(reduce(state, { type: "load_status", key: `messages:${GROUP_ID}`, status: "failed" }));
+    state = asReady(reduce(state, { type: "load_status", key: `messages:${OTHER_GROUP}`, status: "loading" }));
+    state = asReady(reduce(state, { type: "load_status", key: `older:${GROUP_ID}`, status: "failed" }));
+    state = asReady(reduce(state, { type: "load_status", key: "routines", status: "failed" }));
+
+    const reconnected = asReady(reduce(state, { type: "push_reconnected", seq: next() }));
+
+    expect(reconnected.loads[`messages:${GROUP_ID}`]).toBeUndefined();
+    expect(reconnected.loads[`messages:${OTHER_GROUP}`]).toBe("loading");
+    expect(reconnected.loads[`older:${GROUP_ID}`]).toBe("failed");
+    expect(reconnected.loads.routines).toBe("failed");
+  });
 });

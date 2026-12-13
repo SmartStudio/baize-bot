@@ -39,6 +39,7 @@ import {
   PreferenceListResponse,
   PreferenceResponse,
   MessageResponse,
+  MessageSearchResponse,
   RegisterResponse,
   RescheduleDraftResponse,
   RoutineListResponse,
@@ -238,16 +239,42 @@ export const createApi = (signal?: AbortSignal) => {
     },
     stopGroup: async (groupId: GroupId): Promise<z.output<typeof StopGroupResponse>> =>
       json(StopGroupResponse, await send("POST", `/groups/${encodeURIComponent(groupId)}/stop`)),
-    messages: async (groupId: GroupId, before?: MessageId) =>
-      json(
+    messages: async (
+      groupId: GroupId,
+      options?: {
+        readonly before?: MessageId;
+        readonly after?: MessageId;
+        readonly around?: MessageId;
+        readonly limit?: number;
+        readonly signal?: AbortSignal;
+      },
+    ) => {
+      const params = new URLSearchParams();
+      if (options?.before !== undefined) params.set("before", options.before);
+      if (options?.after !== undefined) params.set("after", options.after);
+      if (options?.around !== undefined) params.set("around", options.around);
+      if (options?.limit !== undefined) params.set("limit", String(options.limit));
+      const query = params.toString();
+      return json(
         MessageListResponse,
-        await send(
+        await sendWithSignals(
+          signal,
+          options?.signal,
           "GET",
-          `/groups/${encodeURIComponent(groupId)}/messages${before === undefined ? "" : `?before=${encodeURIComponent(before)}`}`,
+          `/groups/${encodeURIComponent(groupId)}/messages${query === "" ? "" : `?${query}`}`,
         ),
-      ),
+      );
+    },
     message: async (id: MessageId) =>
       (await json(MessageResponse, await send("GET", `/messages/${encodeURIComponent(id)}`))).message,
+    searchMessages: async (query: string, options?: { readonly limit?: number; readonly signal?: AbortSignal }) => {
+      const params = new URLSearchParams({ q: query });
+      if (options?.limit !== undefined) params.set("limit", String(options.limit));
+      return json(
+        MessageSearchResponse,
+        await sendWithSignals(signal, options?.signal, "GET", `/messages/search?${params.toString()}`),
+      );
+    },
     sendMessage: async (groupId: GroupId, text: string) =>
       json(SendMessageResponse, await send("POST", `/groups/${encodeURIComponent(groupId)}/messages`, { text })),
     decideApproval: async (id: ApprovalId, request: DecideApprovalRequest) =>

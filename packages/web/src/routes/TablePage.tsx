@@ -4,8 +4,8 @@ import type { GroupId, PokerTableView } from "@baize/shared";
 import { ActionBar } from "../components/table/ActionBar.js";
 import { Felt } from "../components/table/Felt.js";
 import { HandEnd } from "../components/table/HandEnd.js";
-import { HostHint } from "../components/table/HostHint.js";
-import { TableLog, VirtualChipsNote } from "../components/table/TableLog.js";
+import { VirtualChipsNote } from "../components/table/TableLog.js";
+import { TableSide } from "../components/table/TableSide.js";
 import { useTableRun } from "../components/table/use-table-run.js";
 import { usePokerTableLoad } from "../state/use-poker-table.js";
 import { pathOf } from "./screen.js";
@@ -15,6 +15,7 @@ type Props = {
   /** 牌桌项目的名字。侧栏里还没认出这个群时是 null，页头只写「牌桌」。 */
   title: string | null;
   table: PokerTableView | null;
+  liveOpen?: boolean;
 };
 
 // 控制面在一手打到一半或从没开打时散场回 409，页头的散场按同样的条件先灰掉，说清为什么。
@@ -84,7 +85,7 @@ const NoHand = ({ groupId }: { groupId: GroupId }) => {
 };
 
 // 牌桌页在这里接线：Felt、ActionBar 归单元 11，TableLog、HostHint、HandEnd 归单元 12。
-export const TablePage = ({ groupId, title, table }: Props) => {
+export const TablePage = ({ groupId, title, table, liveOpen = false }: Props) => {
   const { load, reload } = usePokerTableLoad(groupId);
 
   return (
@@ -109,8 +110,7 @@ export const TablePage = ({ groupId, title, table }: Props) => {
         <HandEnd table={table} />
       </div>
       <aside className="table-side">
-        <TableLog table={table} />
-        <HostHint table={table} />
+        <TableSide table={table} liveOpen={liveOpen} />
       </aside>
     </main>
   );

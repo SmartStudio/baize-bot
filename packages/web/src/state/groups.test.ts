@@ -27,9 +27,12 @@ const initial = {
   messages: emptyShelf(),
   messagesLoadedAt: {},
   messageEdges: {},
+  liveMessageWindows: {},
+  stoppingGroups: {},
   messageGaps: {},
   deletedBotIds: [],
   unlistedCounts: {},
+  metricsSync: {},
   tools: [],
 } as unknown as ReadyState;
 
@@ -893,6 +896,84 @@ describe("往上翻群历史", () => {
       "m7",
       "m8",
     ]);
+  });
+});
+
+describe("liveMessageWindows 连续实时窗口追踪", () => {
+  const winOf = (state: ReadyState) => state.liveMessageWindows[GROUP_ID];
+  const timedMsg = (id: string, offsetSec: number, revision = 0) =>
+    Message.parse({
+      id,
+      groupId: GROUP_ID,
+      body: { kind: "user", text: id },
+      createdAt: new Date(Date.parse(at) + offsetSec * 1000).toISOString(),
+      revision,
+      visibleTo: null,
+    });
+
+  it("窗口内 revision 更新原地保持顺序、尾部新推送追加、早于窗口的旧消息修订不混入实时窗口，断线重连后若与旧页不连续则重置窗口", () => {
+    const next = createClock();
+    const m2 = timedMsg("m2", 2);
+    const m3 = timedMsg("m3", 3);
+    const m1Rev1 = timedMsg("m1", 1, 1);
+    const m4 = timedMsg("m4", 4);
+    const m6 = timedMsg("m6", 6);
+    const m7 = timedMsg("m7", 7);
+
+    const loaded = reduceGroups(initial, {
+      type: "messages_set",
+      groupId: GROUP_ID,
+      messages: [m2, m3],
+      hasMore: true,
+      seq: next(),
+    });
+    expect(winOf(loaded)?.ids).toEqual(["m2", "m3"]);
+
+    const withTail = reduceGroups(loaded, { type: "message_upserted", message: m4, seq: next() });
+    expect(winOf(withTail)?.ids).toEqual(["m2", "m3", "m4"]);
+
+    // 窗口内 m2 收到高版本更新：原地更新，不移到尾部
+    const m2Rev1 = timedMsg("m2", 2, 1);
+    const revisedInWindow = reduceGroups(withTail, { type: "message_upserted", message: m2Rev1, seq: next() });
+    expect(winOf(revisedInWindow)?.ids).toEqual(["m2", "m3", "m4"]);
+
+    // 早于窗口起点（m2）的旧消息修订推送：写进 shelf，但不进入实时窗口尾部
+    const revisedOlder = reduceGroups(revisedInWindow, { type: "message_upserted", message: m1Rev1, seq: next() });
+    expect(idsIn(revisedOlder)).toEqual(["m2", "m3", "m4", "m1"]);
+    expect(winOf(revisedOlder)?.ids).toEqual(["m2", "m3", "m4"]);
+
+    // 向上翻到与 edge.oldest 吻合的一页，前端接入连续窗口；错过的晚到旧页不影响当前窗口
+    const paged = reduceGroups(revisedOlder, {
+      type: "older_messages_loaded",
+      groupId: GROUP_ID,
+      before: m2.id,
+      messages: [timedMsg("m1", 1)],
+      hasMore: true,
+    });
+    expect(winOf(paged)?.ids).toEqual(["m1", "m2", "m3", "m4"]);
+
+    // 重连拉回不接续的新一页 m6, m7：实时窗口重置为 [m6, m7]（去掉旧窗口里的 m1..m4）
+    const gapped = reduceGroups(
+      { ...paged, reconnectedAt: next() },
+      {
+        type: "messages_set",
+        groupId: GROUP_ID,
+        messages: [m6, m7],
+        hasMore: true,
+        seq: next(),
+      },
+    );
+    expect(winOf(gapped)?.ids).toEqual(["m6", "m7"]);
+
+    // 对旧 edge 的晚到 older 页不混入新实时窗口
+    const lateOlder = reduceGroups(gapped, {
+      type: "older_messages_loaded",
+      groupId: GROUP_ID,
+      before: timedMsg("m1", 1).id,
+      messages: [timedMsg("m0", 0)],
+      hasMore: false,
+    });
+    expect(winOf(lateOlder)?.ids).toEqual(["m6", "m7"]);
   });
 });
 

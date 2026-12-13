@@ -72,6 +72,21 @@ export type MessageGap = { groupId: GroupId; revision: number; seq: Seq; attempt
 
 // 群历史往上翻到了哪：oldest 是已经拉回来、和最近一页连成一片的最早那条，下一页拿它当 before。
 export type MessageEdge = { oldest: MessageId | null; hasMore: boolean };
+
+// 重连后 history 尚未落定之前收到的实时推送，暂存下来等 messages_set 解析后再决定接续还是重置。
+export type PendingLivePush = {
+  readonly id: MessageId;
+  readonly seq: Seq;
+  readonly createdAt: number;
+  readonly revision: number;
+};
+
+// 与当前历史头部连续衔接的实时窗口，避免被 loadList 留在 trailing 的旧缓存或老消息高版本修订干扰。
+export type LiveMessageWindow = {
+  readonly ids: readonly MessageId[];
+  readonly oldestAt: number | null;
+  readonly pendingPushes: readonly PendingLivePush[];
+};
 export const MESSAGE_GAP_ATTEMPTS = 3;
 
 // 一个群里一个 Bot 选的电脑。货架按行 id 记号，同一个 Bot 在不同群里各是一行，所以 id 拼上群。
@@ -222,6 +237,7 @@ export type AppState =
       reconnectedAt: Seq;
       messagesLoadedAt: Record<GroupId, Seq>;
       messageEdges: Record<GroupId, MessageEdge>;
+      liveMessageWindows: Record<GroupId, LiveMessageWindow>;
       messageGaps: Record<MessageId, MessageGap>;
       // 本会话收到过删除推送的 Bot。Bot 表和群表是入口分两次取的，表里没有的成员可能只是建得比 Bot 表晚，不算删了。
       deletedBotIds: BotId[];
