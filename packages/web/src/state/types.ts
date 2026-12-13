@@ -265,7 +265,7 @@ export type Action =
   | { type: "group_stop_finished"; groupId: GroupId }
   | { type: "group_turn"; turn: GroupTurn }
   | { type: "turns_cleared" }
-  | { type: "task_updated"; task: TopicTask }
+  | { type: "task_updated"; task: TopicTask; authoritative?: true }
   | { type: "task_metrics_sync_start"; taskId: TaskId; epoch: Seq }
   | { type: "task_metrics_sync_confirming"; taskId: TaskId; epoch: Seq }
   | { type: "task_metrics_unsynced"; taskId: TaskId; epoch: Seq; reason: MetricsUnsyncedReason }

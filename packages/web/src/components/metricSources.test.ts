@@ -187,7 +187,7 @@ describe("editMetricSourcePatch", () => {
     expect(res).toEqual({ ok: false, error: "这个指标已经挂上了" });
   });
 
-  it("改了目标所对来源的键时同步更新 goal.metric，未改键或未被目标追踪时不带 goal", () => {
+  it("键变更时带 goalMetricRebind，键不变时不带 goalMetricRebind，且不携带完整 goal", () => {
     const initial: MetricSource = { kind: "github_stars", accountId: ghAccount, repo: "baize/old" };
     const goal = { target: 100, unit: "星", dueAt: null, metric: metricKeyOf(initial) };
     const task = makeTask({ metricSources: [initial], goal });
@@ -201,7 +201,20 @@ describe("editMetricSourcePatch", () => {
       ok: true,
       patch: {
         metricSources: [{ kind: "github_stars", accountId: ghAccount, repo: "baize/new" }],
-        goal: { target: 100, unit: "星", dueAt: null, metric: "github_stars:baize/new" },
+        goalMetricRebind: { from: "github_stars:baize/old", to: "github_stars:baize/new" },
+      },
+    });
+
+    const renamedWithoutGoal = editMetricSourcePatch(makeTask({ metricSources: [initial], goal: null }), 0, {
+      kind: "github_stars",
+      accountId: ghAccount,
+      repo: "baize/new",
+    });
+    expect(renamedWithoutGoal).toEqual({
+      ok: true,
+      patch: {
+        metricSources: [{ kind: "github_stars", accountId: ghAccount, repo: "baize/new" }],
+        goalMetricRebind: { from: "github_stars:baize/old", to: "github_stars:baize/new" },
       },
     });
 
@@ -224,7 +237,7 @@ describe("editMetricSourcePatch", () => {
 describe("removeMetricSourcePatch & draft helpers", () => {
   const ghAccount = AccountId.parse("acc_gh_1");
 
-  it("移除未被目标追踪的来源时不带 goal；移除目标追踪的来源时把 goal.metric 置回 null", () => {
+  it("移除任意来源只带 goalMetricRebind({ from, to: null })，不携带完整 goal", () => {
     const stars: MetricSource = { kind: "github_stars", accountId: ghAccount, repo: "baize/bot" };
     const fans: MetricSource = { kind: "reported", platform: "xiaohongshu", label: "粉丝" };
     const task = makeTask({
@@ -234,10 +247,11 @@ describe("removeMetricSourcePatch & draft helpers", () => {
 
     expect(removeMetricSourcePatch(task, metricKeyOf(fans))).toEqual({
       metricSources: [stars],
+      goalMetricRebind: { from: metricKeyOf(fans), to: null },
     });
     expect(removeMetricSourcePatch(task, metricKeyOf(stars))).toEqual({
       metricSources: [fans],
-      goal: { target: 1000, unit: "星", dueAt: null, metric: null },
+      goalMetricRebind: { from: metricKeyOf(stars), to: null },
     });
   });
 

@@ -25,6 +25,7 @@ import {
   type CalendarDraftsQuery,
   type ExportTemplateRequest,
   type ChecklistItem,
+  type GoalMetricRebind,
   type DecideApprovalRequest,
   type GrantId,
   type GroupId,
@@ -98,7 +99,7 @@ export type AppActions = {
   setTaskGoal: (task: TopicTask, goal: GoalPatch | null) => Promise<void>;
   setMetricSources: (
     task: TopicTask,
-    patch: { metricSources: MetricSource[]; goal?: GoalPatch | null },
+    patch: { metricSources: MetricSource[]; goalMetricRebind?: GoalMetricRebind },
   ) => Promise<void>;
   // 只重读群列表认回这张任务卡，不重发写入。
   reloadTask: (task: TaskId) => Promise<void>;
@@ -350,6 +351,7 @@ export const createTaskPushes = () => {
   const landed = new Map<TaskId, number>();
   const floor = new Map<TaskId, number>();
   const waiters = new Map<TaskId, Set<() => void>>();
+  const strictBarriers = new Map<TaskId, Set<{ dirty: boolean }>>();
   const seqOf = (id: TaskId) => pushSeq.get(id) ?? 0;
   const pushed = (id: TaskId) => {
     pushSeq.set(id, seqOf(id) + 1);
@@ -357,6 +359,17 @@ export const createTaskPushes = () => {
     if (waiting === undefined) return;
     waiters.delete(id);
     for (const wake of waiting) wake();
+  };
+  // 指标严格确认补读在途时到的 WS 推送只记 dirty、不递增 pushSeq 也不落旧快照，
+  // 等本趟确认补读落地后再触发跟进补读，既不丢弃在途确认也不被迟到旧帧解锁。
+  const receivePush = (id: TaskId): boolean => {
+    const active = strictBarriers.get(id);
+    if (active !== undefined && active.size > 0) {
+      for (const barrier of active) barrier.dirty = true;
+      return false;
+    }
+    pushed(id);
+    return true;
   };
   const running = new Map<number, Promise<{ cause: unknown } | null>>();
   let tickets = 0;
@@ -395,7 +408,7 @@ export const createTaskPushes = () => {
           const min = Math.max(landed.get(task.id) ?? 0, floor.get(task.id) ?? 0);
           if (ticket <= min || seqOf(task.id) !== (sent.get(task.id) ?? 0)) continue;
           landed.set(task.id, ticket);
-          put({ type: "task_updated", task });
+          put({ type: "task_updated", task, authoritative: true });
         }
         return null;
       } catch (cause) {
@@ -408,41 +421,71 @@ export const createTaskPushes = () => {
     running.set(ticket, outcome);
     return { ticket, outcome };
   };
-  const confirm = async (scope: Pick<Scope, "api" | "put">, id: TaskId) => {
+  const confirmOnce = async (scope: Pick<Scope, "api" | "put">, id: TaskId, wakeOnPush: boolean) => {
     const sent = seqOf(id);
     const { ticket } = reload(scope);
     let failure: unknown;
-    const push = waitForPush(id);
+    const push = wakeOnPush ? waitForPush(id) : null;
     try {
       while ((landed.get(id) ?? 0) < ticket && seqOf(id) === sent) {
         const waiting = [...running].filter(([at]) => at >= ticket).map(([, outcome]) => outcome);
         if (waiting.length === 0) throw new TaskRefreshFailed(failure);
-        const outcome = await Promise.race([...waiting, push.promise]);
+        const outcome = await Promise.race(push === null ? waiting : [...waiting, push.promise]);
         if (outcome !== null && isUnauthorized(outcome.cause)) throw outcome.cause;
         failure = outcome?.cause ?? failure;
       }
     } finally {
-      push.cleanup();
+      push?.cleanup();
+    }
+  };
+  const confirm = async (
+    scope: Pick<Scope, "api" | "put">,
+    id: TaskId,
+    options?: { readonly strict?: boolean | undefined },
+  ) => {
+    if (options?.strict !== true) return confirmOnce(scope, id, true);
+    const barrier = { dirty: false };
+    let set = strictBarriers.get(id);
+    if (set === undefined) {
+      set = new Set();
+      strictBarriers.set(id, set);
+    }
+    set.add(barrier);
+    try {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        barrier.dirty = false;
+        const sent = seqOf(id);
+        await confirmOnce(scope, id, false);
+        if (!barrier.dirty && seqOf(id) === sent) return;
+      }
+      throw new TaskRefreshFailed(new Error("确认超时"));
+    } finally {
+      const current = strictBarriers.get(id);
+      if (current !== undefined) {
+        current.delete(barrier);
+        if (current.size === 0) strictBarriers.delete(id);
+      }
     }
   };
   return {
     pushed,
+    receivePush,
     invalidate,
     save: async (
       scope: Pick<Scope, "api" | "put">,
       task: TopicTask,
       patch: Parameters<Api["updateTask"]>[1],
-      onConfirming?: () => void,
+      options?: { readonly onConfirming?: (() => void) | undefined; readonly strict?: boolean | undefined },
     ) => {
       const sent = seqOf(task.id);
       const saved = await scope.api.updateTask(task.id, patch);
       if (seqOf(task.id) !== sent) {
         invalidate(task.id);
-        onConfirming?.();
-        return confirm(scope, task.id);
+        options?.onConfirming?.();
+        return confirm(scope, task.id, { strict: options?.strict });
       }
       pushed(task.id);
-      scope.put({ type: "task_updated", task: saved });
+      scope.put({ type: "task_updated", task: saved, authoritative: true });
     },
     reload: async (scope: Pick<Scope, "api" | "put">) => {
       const outcome = await reload(scope).outcome;
@@ -459,15 +502,16 @@ export const saveMetricSources = async (
   nextSeq: () => Seq,
   scope: Pick<Scope, "api" | "put" | "session">,
   task: TopicTask,
-  patch: { metricSources: MetricSource[]; goal?: GoalPatch | null },
+  patch: { metricSources: MetricSource[]; goalMetricRebind?: GoalMetricRebind },
 ): Promise<void> => {
   const epoch = nextSeq();
   taskPushes.invalidate(task.id);
   scope.put({ type: "task_metrics_sync_start", taskId: task.id, epoch });
   try {
-    await taskPushes.save(scope, task, patch, () =>
-      scope.put({ type: "task_metrics_sync_confirming", taskId: task.id, epoch }),
-    );
+    await taskPushes.save(scope, task, patch, {
+      strict: true,
+      onConfirming: () => scope.put({ type: "task_metrics_sync_confirming", taskId: task.id, epoch }),
+    });
     scope.put({ type: "task_metrics_synced", taskId: task.id, epoch });
   } catch (cause) {
     if (scope.session.signal.aborted || isUnauthorized(cause)) throw cause;
@@ -492,7 +536,7 @@ export const confirmTaskReload = async (
   const epoch = nextSeq();
   scope.put({ type: "task_metrics_retry_start", taskId, epoch });
   try {
-    await taskPushes.confirm(scope, taskId);
+    await taskPushes.confirm(scope, taskId, { strict: true });
     scope.put({ type: "task_metrics_synced", taskId, epoch });
   } catch (cause) {
     if (!scope.session.signal.aborted && !isUnauthorized(cause)) {
@@ -636,7 +680,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       ),
       setTaskGoal: signedIn((scope, task: TopicTask, goal: GoalPatch | null) => taskPushes.save(scope, task, { goal })),
       setMetricSources: signedIn(
-        (scope, task: TopicTask, patch: { metricSources: MetricSource[]; goal?: GoalPatch | null }) =>
+        (scope, task: TopicTask, patch: { metricSources: MetricSource[]; goalMetricRebind?: GoalMetricRebind }) =>
           saveMetricSources(taskPushes, nextSeq, scope, task, patch),
       ),
       reloadTask: signedIn((scope, task: TaskId) => confirmTaskReload(taskPushes, nextSeq, scope, task)),
@@ -1192,7 +1236,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       session,
       live,
       dispatch: (action) => {
-        if (action.type === "task_updated") taskPushes.pushed(action.task.id);
+        if (action.type === "task_updated" && !taskPushes.receivePush(action.task.id)) return;
         put(action);
       },
       stateRef,

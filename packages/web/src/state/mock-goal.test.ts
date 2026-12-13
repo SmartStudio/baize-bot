@@ -257,4 +257,61 @@ describe("mock 群列表、任务卡和项目页对齐控制面", () => {
     expect(cleared.status).toBe(200);
     expect(UpdateTaskResponse.parse(cleared.json).task.goal?.metric).toBeNull();
   });
+
+  it("PATCH goalMetricRebind 在并发改目标数或清目标时不覆盖并发目标状态", async () => {
+    const taskId = groups.get(ORDER)?.taskId ?? "";
+    const oldRep = { kind: "reported", platform: "xiaohongshu", label: "原指标" } as const;
+    const newRep = { kind: "reported", platform: "xiaohongshu", label: "新指标" } as const;
+    const otherRep = { kind: "reported", platform: "xiaohongshu", label: "其他指标" } as const;
+
+    expect(
+      (
+        await callGroups("PATCH", `/api/tasks/${taskId}`, {
+          metricSources: [oldRep, otherRep],
+          goal: { target: 1000, unit: "粉", dueAt: null, metric: "reported:原指标" },
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (await callGroups("PATCH", `/api/tasks/${taskId}`, { goal: { target: 2000, unit: "粉", dueAt: null } })).status,
+    ).toBe(200);
+
+    const renamed = await callGroups("PATCH", `/api/tasks/${taskId}`, {
+      metricSources: [newRep, otherRep],
+      goalMetricRebind: { from: "reported:原指标", to: "reported:新指标" },
+    });
+    expect(renamed.status).toBe(200);
+    expect(UpdateTaskResponse.parse(renamed.json).task.goal).toEqual({
+      target: 2000,
+      unit: "粉",
+      dueAt: null,
+      metric: "reported:新指标",
+    });
+
+    const removed = await callGroups("PATCH", `/api/tasks/${taskId}`, {
+      metricSources: [otherRep],
+      goalMetricRebind: { from: "reported:新指标", to: null },
+    });
+    expect(removed.status).toBe(200);
+    expect(UpdateTaskResponse.parse(removed.json).task.goal).toEqual({
+      target: 2000,
+      unit: "粉",
+      dueAt: null,
+      metric: null,
+    });
+
+    expect((await callGroups("PATCH", `/api/tasks/${taskId}`, { goal: null })).status).toBe(200);
+    const afterClear = await callGroups("PATCH", `/api/tasks/${taskId}`, {
+      metricSources: [],
+      goalMetricRebind: { from: "reported:其他指标", to: null },
+    });
+    expect(afterClear.status).toBe(200);
+    expect(UpdateTaskResponse.parse(afterClear.json).task.goal).toBeNull();
+
+    const both = await callGroups("PATCH", `/api/tasks/${taskId}`, {
+      goal: { target: 1000, unit: "粉", dueAt: null },
+      goalMetricRebind: { from: "reported:原指标", to: null },
+    });
+    expect(both.status).toBe(400);
+  });
 });

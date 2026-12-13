@@ -3,6 +3,7 @@ import {
   metricKeyOf,
   type BotId,
   type ChecklistItem,
+  type GoalMetricRebind,
   type MetricSource,
   type MetricKey,
   type ProjectGoal,
@@ -32,6 +33,7 @@ export type UpdateTaskInput = {
   readonly status?: TaskStatus | undefined;
   readonly cadence?: string | undefined;
   readonly goal?: (Omit<ProjectGoal, "metric"> & { readonly metric?: MetricKey | null | undefined }) | null | undefined;
+  readonly goalMetricRebind?: GoalMetricRebind | undefined;
   readonly metricSources?: readonly MetricSource[] | undefined;
 };
 
@@ -72,13 +74,20 @@ export async function updateTask(
   if (input.status !== undefined) patch.status = input.status;
   if (input.cadence !== undefined) patch.cadence = input.cadence;
   // 目标几列整个替换，给 null 一起清空，不会剩下半个目标。只有 metric 可省，省了保留原来对的那个。
-  const { goal } = input;
+  // 指标改名或移除走 goalMetricRebind：只改 goal_metric，不动并发修改的目标数、单位与期限；目标已被清掉或改追其他指标时原样保留。
+  const { goal, goalMetricRebind } = input;
   if (goal !== undefined) {
     patch.goalTarget = goal === null ? null : goal.target;
     patch.goalUnit = goal === null ? null : goal.unit;
     patch.goalDueAt = goal === null || goal.dueAt === null ? null : new Date(goal.dueAt);
     if (goal === null) patch.goalMetric = null;
     else if (goal.metric !== undefined) patch.goalMetric = goal.metric;
+  } else if (goalMetricRebind !== undefined) {
+    const { from, to } = goalMetricRebind;
+    patch.goalMetric =
+      to === null
+        ? sql`case when ${tasks.goalTarget} is not null and ${tasks.goalUnit} is not null and ${tasks.goalMetric} = ${from} then null else ${tasks.goalMetric} end`
+        : sql`case when ${tasks.goalTarget} is not null and ${tasks.goalUnit} is not null and ${tasks.goalMetric} = ${from} then ${to} else ${tasks.goalMetric} end`;
   }
   if (input.metricSources !== undefined) patch.metricSources = [...input.metricSources];
   if (Object.keys(patch).length === 0) {

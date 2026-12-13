@@ -69,6 +69,7 @@ import {
   type CalendarDraftsQuery,
   type ExportTemplateRequest,
   type ChecklistItem,
+  type GoalMetricRebind,
   type ProjectGoal,
   type CreateRoutineRequest,
   type CreateToolRequest,
@@ -194,7 +195,7 @@ export type GoalPatch = Omit<ProjectGoal, "metric"> & { metric?: ProjectGoal["me
 export type TaskPatch =
   | { checklist: ChecklistItem[] }
   | { goal: GoalPatch | null }
-  | { metricSources: MetricSource[]; goal?: GoalPatch | null };
+  | { metricSources: MetricSource[]; goalMetricRebind?: GoalMetricRebind };
 
 // 带 signal 的一份给一次登录会话用，登出时整批取消。
 export const createApi = (signal?: AbortSignal) => {

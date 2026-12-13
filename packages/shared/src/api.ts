@@ -176,6 +176,15 @@ export const GroupResponse = z.object({ group: Group, task: TopicTask, bots: z.a
 // PATCH /api/tasks/:id  用户改任务卡。清单和指标都整份替换，goal 给 null 就是去掉。
 // goal.metric 必须是改完之后挂着的某个指标的键，否则 400；只改指标、摘掉了目标对的那个也一样 400。
 // goal 不带 metric 保留原来对的那个，给 null 才改对手记那条。
+// goalMetricRebind 只在改名或摘掉指标时使用，不碰 goalTarget/goalUnit/goalDueAt，避免覆盖并发保存的目标数。
+export const GoalMetricRebind = z
+  .object({
+    from: MetricKey,
+    to: MetricKey.nullable(),
+  })
+  .strict();
+export type GoalMetricRebind = z.infer<typeof GoalMetricRebind>;
+
 export const UpdateTaskRequest = z
   .object({
     title: z.string().min(1).max(60),
@@ -185,9 +194,14 @@ export const UpdateTaskRequest = z
     status: TaskStatus,
     cadence: z.string().max(200),
     goal: ProjectGoal.extend({ metric: MetricKey.nullable().optional() }).nullable(),
+    goalMetricRebind: GoalMetricRebind,
     metricSources: MetricSources,
   })
-  .partial();
+  .partial()
+  .refine(
+    (body) => body.goal === undefined || body.goalMetricRebind === undefined,
+    "不能同时传 goal 和 goalMetricRebind",
+  );
 export const UpdateTaskResponse = z.object({ task: TopicTask });
 
 // POST /api/projects/:groupId/metric  手动记一个数，落一条样本，回 UpdateTaskResponse，读数已是最新。

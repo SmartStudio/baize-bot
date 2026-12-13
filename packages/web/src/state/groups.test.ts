@@ -918,7 +918,7 @@ describe("指标同步状态 metricsSync", () => {
       metrics: [],
     });
 
-  it("在途 patching 期间的无关 task_updated 不解锁，进入 confirming 后收到推送或补读才解锁", () => {
+  it("syncing 期间任何 task_updated 都不解锁（仅匹配 epoch 的 synced 解锁）；unsynced 只由权威补读解锁", () => {
     const next = createClock();
     const epoch1 = next();
     const base = {
@@ -957,13 +957,51 @@ describe("指标同步状态 metricsSync", () => {
     });
     expect(confirming.metricsSync[TASK_ID]).toEqual({ status: "syncing", epoch: epoch1, phase: "confirming" });
 
-    const otherUpdated = reduceGroups(confirming, {
+    const updatedDuringConfirm = reduceGroups(confirming, {
       type: "task_updated",
-      task: taskOf(OTHER_TASK_ID, "每周三"),
+      task: taskOf(TASK_ID, "每周三"),
     });
-    expect(otherUpdated.metricsSync[TASK_ID]).toEqual({ status: "syncing", epoch: epoch1, phase: "confirming" });
+    expect(updatedDuringConfirm.metricsSync[TASK_ID]).toEqual({
+      status: "syncing",
+      epoch: epoch1,
+      phase: "confirming",
+    });
 
-    const reconciled = reduceGroups(otherUpdated, { type: "task_updated", task: taskOf(TASK_ID, "每周四") });
+    const authoritativeDuringConfirm = reduceGroups(updatedDuringConfirm, {
+      type: "task_updated",
+      task: taskOf(TASK_ID, "每周四"),
+      authoritative: true,
+    });
+    expect(authoritativeDuringConfirm.metricsSync[TASK_ID]).toEqual({
+      status: "syncing",
+      epoch: epoch1,
+      phase: "confirming",
+    });
+
+    const unsynced = reduceGroups(authoritativeDuringConfirm, {
+      type: "task_metrics_unsynced",
+      taskId: TASK_ID,
+      epoch: epoch1,
+      reason: "saved",
+    });
+    const rawPushWhileUnsynced = reduceGroups(unsynced, {
+      type: "task_updated",
+      task: taskOf(TASK_ID, "旧推送"),
+    });
+    expect(rawPushWhileUnsynced.metricsSync[TASK_ID]).toEqual({ status: "unsynced", epoch: epoch1, reason: "saved" });
+
+    const otherUpdated = reduceGroups(rawPushWhileUnsynced, {
+      type: "task_updated",
+      task: taskOf(OTHER_TASK_ID, "别张卡"),
+      authoritative: true,
+    });
+    expect(otherUpdated.metricsSync[TASK_ID]).toEqual({ status: "unsynced", epoch: epoch1, reason: "saved" });
+
+    const reconciled = reduceGroups(otherUpdated, {
+      type: "task_updated",
+      task: taskOf(TASK_ID, "权威"),
+      authoritative: true,
+    });
     expect(reconciled.metricsSync[TASK_ID]).toBeUndefined();
   });
 

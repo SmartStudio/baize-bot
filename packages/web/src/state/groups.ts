@@ -306,9 +306,9 @@ export const reduceGroups = (state: ReadyState, action: Action): ReadyState => {
     case "task_updated": {
       const current = state.metricsSync[action.task.id];
       const metricsSync =
-        current === undefined || (current.status === "syncing" && current.phase === "patching")
-          ? state.metricsSync
-          : clearMetricsSync(state.metricsSync, action.task.id);
+        current?.status === "unsynced" && action.authoritative === true
+          ? clearMetricsSync(state.metricsSync, action.task.id)
+          : state.metricsSync;
       return {
         ...state,
         metricsSync,

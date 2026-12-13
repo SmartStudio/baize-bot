@@ -639,3 +639,236 @@ test("写入前发出的旧补读在写入后返回，不会覆盖或解锁指�
   await expect(page.getByTestId("project-metric").nth(1)).toContainText("新指标");
   await expect(page.getByTestId("project-metric-add")).toBeEnabled();
 });
+
+type BufferedPush = {
+  bufferTaskUpdates: boolean;
+  buffered: { send: () => void; cadence: string; sources: string[] }[];
+};
+
+const bufferedPush = async (page: Page): Promise<BufferedPush> => {
+  const control: BufferedPush = { bufferTaskUpdates: false, buffered: [] };
+  let activeSide = -1;
+  await page.routeWebSocket("**/api/ws", (ws) => {
+    const server = ws.connectToServer();
+    activeSide += 1;
+    const side = activeSide;
+    ws.onMessage((message) => server.send(message));
+    server.onMessage((message) => {
+      if (side !== activeSide) return;
+      if (control.bufferTaskUpdates && typeof message === "string") {
+        const parsed = JSON.parse(message) as { type?: string; task?: TopicTask };
+        if (parsed.type === "task_updated" && parsed.task !== undefined) {
+          const sources = parsed.task.metricSources.map((s) => (s.kind === "reported" ? s.label : s.kind));
+          control.buffered.push({ send: () => ws.send(message), cadence: parsed.task.cadence, sources });
+          return;
+        }
+      }
+      ws.send(message);
+    });
+  });
+  return control;
+};
+
+test("确认补读在途时收到迟到的旧 task_updated 推送不解锁也不丢弃已保存指标", async ({ page, request }) => {
+  const push = await bufferedPush(page);
+  await loginApi(request);
+  const initial = await orderTask(request);
+  const first = { kind: "reported" as const, platform: "xiaohongshu" as const, label: "原指标" };
+  expect(
+    (await request.patch(`/api/tasks/${initial.id}`, { data: { metricSources: [first], cadence: "初始" } })).status(),
+  ).toBe(200);
+
+  await login(page);
+  await openOrderProject(page);
+  await expect(page.getByTestId("project-metric")).toHaveCount(1);
+
+  let releasePatch = () => {};
+  const patchGate = new Promise<void>((resolve) => {
+    releasePatch = resolve;
+  });
+  let patchHeld = false;
+  await page.route("**/api/tasks/*", async (route) => {
+    patchHeld = true;
+    await patchGate;
+    await route.fulfill({ response: await route.fetch() });
+  });
+
+  await page.getByTestId("project-metric-add").click();
+  const form = page.getByTestId("project-metric-form");
+  await form.getByTestId("metric-source-kind").selectOption("reported");
+  await form.getByTestId("metric-source-label").fill("已保存指标");
+  await form.getByTestId("metric-source-save").click();
+  await expect.poll(() => patchHeld).toBe(true);
+
+  expect((await request.patch(`/api/tasks/${initial.id}`, { data: { cadence: "旧一" } })).status()).toBe(200);
+  await expect(page.getByTestId("project-cadence")).toContainText("旧一");
+
+  push.bufferTaskUpdates = true;
+  expect((await request.patch(`/api/tasks/${initial.id}`, { data: { cadence: "旧二" } })).status()).toBe(200);
+  await expect.poll(() => push.buffered.length).toBe(1);
+  expect(push.buffered[0]?.cadence).toBe("旧二");
+
+  let releaseR1 = () => {};
+  const r1Gate = new Promise<void>((resolve) => {
+    releaseR1 = resolve;
+  });
+  let reads = 0;
+  let r1Held = false;
+  await page.route(TASK_READS, async (route) => {
+    reads += 1;
+    if (reads === 1) {
+      const response = await route.fetch();
+      r1Held = true;
+      await r1Gate;
+      await route.fulfill({ response });
+      return;
+    }
+    await route.fallback();
+  });
+
+  const patchDone = page.waitForResponse(
+    (res) => res.request().method() === "PATCH" && res.url().includes("/api/tasks/"),
+  );
+  releasePatch();
+  await patchDone;
+  await page.unroute("**/api/tasks/*");
+  await expect.poll(() => r1Held).toBe(true);
+
+  await page.getByTestId("today-nav").click();
+  await openOrderProject(page);
+  const syncing = page.getByTestId("project-metrics-syncing");
+  await expect(syncing).toBeVisible();
+  await expect(page.getByTestId("project-metric-add")).toBeDisabled();
+  await expect(page.getByTestId("project-metric-edit").first()).toBeDisabled();
+  await expect(page.getByTestId("project-metric-remove").first()).toBeDisabled();
+
+  push.buffered[0]?.send();
+  await settleRender(page);
+
+  await expect(syncing).toBeVisible();
+  await expect(page.getByTestId("project-metric-add")).toBeDisabled();
+  await expect(page.getByTestId("project-metric-edit").first()).toBeDisabled();
+  await expect(page.getByTestId("project-metric-remove").first()).toBeDisabled();
+  await expect(page.getByTestId("project-cadence")).toContainText("旧一");
+
+  push.bufferTaskUpdates = false;
+  releaseR1();
+
+  await expect(syncing).toHaveCount(0);
+  await expect(page.getByTestId("project-metrics-refresh-failed")).toHaveCount(0);
+  await expect(page.getByTestId("project-metric")).toHaveCount(2);
+  await expect(page.getByTestId("project-metric").nth(0)).toContainText("原指标");
+  await expect(page.getByTestId("project-metric").nth(1)).toContainText("已保存指标");
+  await expect(page.getByTestId("project-metric-add")).toBeEnabled();
+
+  await page.getByTestId("project-metric-add").click();
+  const nextForm = page.getByTestId("project-metric-form");
+  await nextForm.getByTestId("metric-source-kind").selectOption("reported");
+  await nextForm.getByTestId("metric-source-label").fill("下一指标");
+  await nextForm.getByTestId("metric-source-save").click();
+  await expect(nextForm).toHaveCount(0);
+  await expect(page.getByTestId("project-metric")).toHaveCount(3);
+  expect((await orderTask(request)).metricSources.map((s) => (s.kind === "reported" ? s.label : s.kind))).toEqual([
+    "原指标",
+    "已保存指标",
+    "下一指标",
+  ]);
+});
+
+test("在途指标改名与移除 PATCH 不会覆盖并发保存的新目标数", async ({ context, page, request }) => {
+  await loginApi(request);
+  const initial = await orderTask(request);
+  const first = { kind: "reported" as const, platform: "xiaohongshu" as const, label: "原指标" };
+  expect(
+    (
+      await request.patch(`/api/tasks/${initial.id}`, {
+        data: {
+          metricSources: [first],
+          goal: { target: 1000, unit: "粉", dueAt: null, metric: "reported:原指标" },
+        },
+      })
+    ).status(),
+  ).toBe(200);
+
+  await login(page);
+  await openOrderProject(page);
+  await expect(page.getByTestId("project-metric")).toHaveCount(1);
+
+  const groupPage = await context.newPage();
+  try {
+    await groupPage.goto("/g/grp_order");
+    await expect(groupPage.getByTestId("task-goal")).toHaveText(/1000 粉/);
+
+    let releaseRename = () => {};
+    const renameGate = new Promise<void>((resolve) => {
+      releaseRename = resolve;
+    });
+    let renameHeld = false;
+    await page.route("**/api/tasks/*", async (route) => {
+      renameHeld = true;
+      await renameGate;
+      await route.fulfill({ response: await route.fetch() });
+    });
+
+    await page.getByTestId("project-metric").first().getByTestId("project-metric-edit").click();
+    const form = page.getByTestId("project-metric-form");
+    await form.getByTestId("metric-source-label").fill("新指标");
+    await form.getByTestId("metric-source-save").click();
+    await expect.poll(() => renameHeld).toBe(true);
+
+    await groupPage.getByTestId("task-goal").click();
+    await groupPage.getByTestId("task-goal-target").fill("2000");
+    await groupPage.getByTestId("task-goal-save").click();
+    await expect(groupPage.getByTestId("task-goal-form")).toHaveCount(0);
+    await expect(groupPage.getByTestId("task-goal")).toHaveText(/2000 粉/);
+    expect((await orderTask(request)).goal?.target).toBe(2000);
+
+    const renameDone = page.waitForResponse(
+      (res) => res.request().method() === "PATCH" && res.url().includes("/api/tasks/"),
+    );
+    releaseRename();
+    await renameDone;
+    await page.unroute("**/api/tasks/*");
+    await expect(form).toHaveCount(0);
+
+    const afterRename = await orderTask(request);
+    expect(afterRename.metricSources).toEqual([{ kind: "reported", platform: "xiaohongshu", label: "新指标" }]);
+    expect(afterRename.goal).toEqual({ target: 2000, unit: "粉", dueAt: null, metric: "reported:新指标" });
+    await expect(page.getByTestId("project-progress")).toContainText("2000 粉");
+    await expect(page.getByTestId("project-metric").first()).toContainText("新指标目标");
+
+    let releaseRemove = () => {};
+    const removeGate = new Promise<void>((resolve) => {
+      releaseRemove = resolve;
+    });
+    let removeHeld = false;
+    await page.route("**/api/tasks/*", async (route) => {
+      removeHeld = true;
+      await removeGate;
+      await route.fulfill({ response: await route.fetch() });
+    });
+
+    await page.getByTestId("project-metric").first().getByTestId("project-metric-remove").click();
+    await expect.poll(() => removeHeld).toBe(true);
+
+    await groupPage.getByTestId("task-goal").click();
+    await groupPage.getByTestId("task-goal-target").fill("3000");
+    await groupPage.getByTestId("task-goal-save").click();
+    await expect(groupPage.getByTestId("task-goal-form")).toHaveCount(0);
+    expect((await orderTask(request)).goal?.target).toBe(3000);
+
+    const removeDone = page.waitForResponse(
+      (res) => res.request().method() === "PATCH" && res.url().includes("/api/tasks/"),
+    );
+    releaseRemove();
+    await removeDone;
+    await page.unroute("**/api/tasks/*");
+
+    const afterRemove = await orderTask(request);
+    expect(afterRemove.metricSources).toEqual([]);
+    expect(afterRemove.goal).toEqual({ target: 3000, unit: "粉", dueAt: null, metric: null });
+    await expect(page.getByTestId("project-progress")).toContainText("3000 粉");
+  } finally {
+    await groupPage.close();
+  }
+});

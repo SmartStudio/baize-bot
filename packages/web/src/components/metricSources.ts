@@ -5,9 +5,9 @@ import {
   metricKeyOf,
   type Account,
   type AccountId,
+  type GoalMetricRebind,
   type OAuthPlatform,
   type Platform,
-  type ProjectGoal,
   type TopicTask,
 } from "@baize/shared";
 
@@ -28,7 +28,7 @@ export type MetricSourceDraft =
 
 export type MetricSourcesPatch = {
   readonly metricSources: MetricSource[];
-  readonly goal?: ProjectGoal | null;
+  readonly goalMetricRebind?: GoalMetricRebind;
 };
 
 export type MetricSourceResult =
@@ -148,19 +148,16 @@ export const editMetricSourcePatch = (task: TopicTask, index: number, draft: Met
   const checked = MetricSources.safeParse(nextSources);
   if (!checked.success) return { ok: false, error: checked.error.issues[0]?.message ?? "指标设置不对" };
   const prevKey = metricKeyOf(previous);
-  if (task.goal !== null && task.goal.metric === prevKey && nextKey !== prevKey) {
+  if (nextKey !== prevKey) {
     return {
       ok: true,
-      patch: { metricSources: checked.data, goal: { ...task.goal, metric: nextKey } },
+      patch: { metricSources: checked.data, goalMetricRebind: { from: prevKey, to: nextKey } },
     };
   }
   return { ok: true, patch: { metricSources: checked.data } };
 };
 
-export const removeMetricSourcePatch = (task: TopicTask, removeKey: string): MetricSourcesPatch => {
-  const metricSources = task.metricSources.filter((source) => metricKeyOf(source) !== removeKey);
-  if (task.goal !== null && task.goal.metric === removeKey) {
-    return { metricSources, goal: { ...task.goal, metric: null } };
-  }
-  return { metricSources };
-};
+export const removeMetricSourcePatch = (task: TopicTask, removeKey: string): MetricSourcesPatch => ({
+  metricSources: task.metricSources.filter((source) => metricKeyOf(source) !== removeKey),
+  goalMetricRebind: { from: removeKey, to: null },
+});

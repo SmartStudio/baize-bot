@@ -53,19 +53,27 @@ const DECISION_WORDS = new Map<string, ApprovalDecision>([
   ["不行", "rejected"],
 ]);
 
-type TaskPatch = Omit<z.infer<typeof UpdateTaskRequest>, "goal"> & { goal?: ProjectGoal | null };
+type TaskPatch = Omit<z.infer<typeof UpdateTaskRequest>, "goal" | "goalMetricRebind"> & { goal?: ProjectGoal | null };
 
-// goal 不带 metric 保留原来对的那个，和控制面一样。
-const patchOf = (task: TopicTask, { goal, ...rest }: z.infer<typeof UpdateTaskRequest>): TaskPatch =>
-  goal === undefined
-    ? rest
-    : {
-        ...rest,
-        goal:
-          goal === null
-            ? null
-            : { ...goal, metric: goal.metric === undefined ? (task.goal?.metric ?? null) : goal.metric },
-      };
+// goal 不带 metric 保留原来对的那个，和控制面一样；goalMetricRebind 只在目标存在且仍追踪 from 时更新 metric。
+const patchOf = (
+  task: TopicTask,
+  { goal, goalMetricRebind, ...rest }: z.infer<typeof UpdateTaskRequest>,
+): TaskPatch => {
+  if (goal !== undefined) {
+    return {
+      ...rest,
+      goal:
+        goal === null
+          ? null
+          : { ...goal, metric: goal.metric === undefined ? (task.goal?.metric ?? null) : goal.metric },
+    };
+  }
+  if (goalMetricRebind !== undefined && task.goal !== null && task.goal.metric === goalMetricRebind.from) {
+    return { ...rest, goal: { ...task.goal, metric: goalMetricRebind.to } };
+  }
+  return rest;
+};
 
 const goalMetricAttached = (task: TopicTask, patch: TaskPatch): boolean => {
   const metric = (patch.goal === undefined ? task.goal : patch.goal)?.metric ?? null;

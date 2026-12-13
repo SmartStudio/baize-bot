@@ -101,8 +101,7 @@ const setup = (initialTask = makeTask(["已有指标"])) => {
     session: { id: 1 as SessionId, api, signal: new AbortController().signal, flights: new Map(), stops: new Map() },
   };
   const pushTask = (task: TopicTask) => {
-    taskPushes.pushed(task.id);
-    put({ type: "task_updated", task });
+    if (taskPushes.receivePush(task.id)) put({ type: "task_updated", task });
   };
   const currentTask = () => {
     const conv = state.conversations.find((item) => item.groupId === GROUP_ID);
@@ -218,35 +217,71 @@ describe("saveMetricSources 与 confirmTaskReload 全局锁与乱序保护", () 
     expect(h.currentTask().cadence).toBe("每周二");
   });
 
-  it("confirm 等待补读期间收到写入后推送时立即唤醒并解锁，且 4xx 拒绝会干净解锁", async () => {
+  it("confirm 在途时收到迟到旧推送，不丢弃确认 GET 也不误解锁，跟进补读认回最终状态；unsynced 只由权威重读解锁，4xx 干净解锁", async () => {
     const h = setup();
     const savePromise = saveMetricSources(h.taskPushes, h.nextSeq, h.scope, h.currentTask(), {
-      metricSources: [source("已有指标"), source("新指标")],
+      metricSources: [source("已有指标"), source("已保存指标")],
     });
-    h.pushTask(makeTask(["已有指标"], "每周三"));
+    h.pushTask(makeTask(["已有指标"], "旧一"));
 
-    const saved = makeTask(["已有指标", "新指标"], "每周三");
-    h.patches[0]?.resolve(saved);
+    const committed = makeTask(["已有指标", "已保存指标"], "旧二");
+    h.patches[0]?.resolve(committed);
     await flush();
     expect(h.stateOf().metricsSync[TASK_ID]).toMatchObject({ status: "syncing", phase: "confirming" });
     expect(h.reads).toHaveLength(1);
 
-    h.pushTask(saved);
+    h.pushTask(makeTask(["已有指标"], "旧二"));
+    expect(h.stateOf().metricsSync[TASK_ID]).toMatchObject({ status: "syncing", phase: "confirming" });
+    expect(h.currentTask().cadence).toBe("旧一");
+
+    h.reads[0]?.resolve(h.listResponse(committed));
+    await flush();
+    expect(h.reads, "期间有推送到达，触发跟进补读确认没有漏掉最新写入").toHaveLength(2);
+    expect(h.stateOf().metricsSync[TASK_ID]).toMatchObject({ status: "syncing", phase: "confirming" });
+    expect(h.currentTask().metricSources.map((s) => (s.kind === "reported" ? s.label : s.kind))).toEqual([
+      "已有指标",
+      "已保存指标",
+    ]);
+
+    const concurrent = makeTask(["已有指标", "已保存指标"], "并发最新");
+    h.pushTask(concurrent);
+    h.reads[1]?.resolve(h.listResponse(committed));
+    await flush();
+    expect(h.reads, "第二趟期间又来了推送，继续跟进第三趟").toHaveLength(3);
+
+    h.reads[2]?.resolve(h.listResponse(concurrent));
     await savePromise;
+    expect(h.stateOf().metricsSync[TASK_ID]).toBeUndefined();
+    expect(h.currentTask().cadence).toBe("并发最新");
+
+    const failSave = saveMetricSources(h.taskPushes, h.nextSeq, h.scope, h.currentTask(), {
+      metricSources: [source("已有指标"), source("已保存指标"), source("第三个")],
+    });
+    h.pushTask(makeTask(["已有指标", "已保存指标"], "推送X"));
+    h.patches[1]?.resolve(makeTask(["已有指标", "已保存指标", "第三个"], "推送X"));
+    await flush();
+    h.reads[3]?.reject(new RequestFailed(503, "补读失败"));
+    await expect(failSave).rejects.toBeInstanceOf(TaskRefreshFailed);
+    expect(h.stateOf().metricsSync[TASK_ID]).toMatchObject({ status: "unsynced", reason: "saved" });
+
+    h.pushTask(makeTask(["已有指标"], "迟到推送"));
+    expect(h.stateOf().metricsSync[TASK_ID]).toMatchObject({ status: "unsynced", reason: "saved" });
+
+    const reconnectReload = h.taskPushes.reload(h.scope);
+    h.reads[4]?.resolve(h.listResponse(makeTask(["已有指标", "已保存指标", "第三个"], "推送X")));
+    await reconnectReload;
     expect(h.stateOf().metricsSync[TASK_ID]).toBeUndefined();
     expect(h.currentTask().metricSources.map((s) => (s.kind === "reported" ? s.label : s.kind))).toEqual([
       "已有指标",
-      "新指标",
+      "已保存指标",
+      "第三个",
     ]);
-    h.reads[0]?.reject(new RequestFailed(503, "迟到的失败"));
-    await flush();
-    expect(h.stateOf().metricsSync[TASK_ID]).toBeUndefined();
 
     const rejected = saveMetricSources(h.taskPushes, h.nextSeq, h.scope, h.currentTask(), {
       metricSources: [source("坏掉的")],
     });
     expect(h.stateOf().metricsSync[TASK_ID]?.status).toBe("syncing");
-    h.patches[1]?.reject(new RequestFailed(400, "参数有误"));
+    h.patches[2]?.reject(new RequestFailed(400, "参数有误"));
     await expect(rejected).rejects.toBeInstanceOf(RequestFailed);
     expect(h.stateOf().metricsSync[TASK_ID]).toBeUndefined();
   });
