@@ -25,7 +25,7 @@ import {
   type CalendarDraftsQuery,
   type ExportTemplateRequest,
   type ChecklistItem,
-  type ProjectGoal,
+  type GoalMetricRebind,
   type DecideApprovalRequest,
   type GrantId,
   type GroupId,
@@ -33,6 +33,7 @@ import {
   type Message,
   type MessageId,
   type MessageSearchResponse,
+  type MetricSource,
   type Preference,
   type HintRequest,
   type PokerActRequest,
@@ -58,7 +59,7 @@ import {
   type TopicTask,
   type User,
 } from "@baize/shared";
-import { RequestFailed, type Api, type BotDraft } from "../api/client.js";
+import { RequestFailed, type Api, type BotDraft, type GoalPatch } from "../api/client.js";
 import { applyTheme } from "./theme.js";
 import { noticeTarget } from "./notify.js";
 import { createPushHandlers, dispatchServerPush } from "./push.js";
@@ -110,7 +111,11 @@ export type AppActions = {
   exportTemplate: (botId: BotId, choice: ExportTemplateRequest) => Promise<BotTemplate | undefined>;
   updateBot: (botId: BotId, draft: BotDraft) => Promise<void>;
   setChecklist: (task: TopicTask, checklist: ChecklistItem[]) => Promise<void>;
-  setTaskGoal: (task: TopicTask, goal: ProjectGoal | null) => Promise<void>;
+  setTaskGoal: (task: TopicTask, goal: GoalPatch | null) => Promise<void>;
+  setMetricSources: (
+    task: TopicTask,
+    patch: { metricSources: MetricSource[]; goalMetricRebind?: GoalMetricRebind },
+  ) => Promise<void>;
   // 只重读群列表认回这张任务卡，不重发写入。
   reloadTask: (task: TaskId) => Promise<void>;
   // after 是推送最近一次重连的号：在途那趟发得比它早，回来后要补拉一次。
@@ -358,15 +363,60 @@ export class TaskRefreshFailed extends Error {
 // 任务卡快照有三条来路：task_updated 推送、PATCH 回包、重读的群列表。TopicTask 上没有服务端写的单调字段，只能在本地排先后。
 // pushSeq 数这张卡接受过几份推送和回包，补读落地不动它：一趟补读发出后它变过，读到的就可能比那份推送旧，丢掉。
 // 补读之间按票号排，landed 记这张卡已落地的最大票号，更早发出的补读晚到也不回退。
+// 写入前发出的补读可能带着旧快照，invalidate 抬高每张卡的 floor 下限把它们拦住，但不动 landed，免得 confirm 误以为已落地。
 // 这些只能说明本地接受的先后，说明不了推送和这次写入谁先落库，所以 PATCH 回包被丢时要补读确认：
 // 本趟或更晚的补读落了地、或者之后又接受了推送，就算认回；票号不小于本趟的补读全结束了还没认回，就是刷新失败。
-const createTaskPushes = () => {
+export const createTaskPushes = () => {
   const pushSeq = new Map<TaskId, number>();
   const landed = new Map<TaskId, number>();
+  const floor = new Map<TaskId, number>();
+  const waiters = new Map<TaskId, Set<() => void>>();
+  const strictBarriers = new Map<TaskId, Set<{ dirty: boolean }>>();
   const seqOf = (id: TaskId) => pushSeq.get(id) ?? 0;
-  const pushed = (id: TaskId) => void pushSeq.set(id, seqOf(id) + 1);
+  const pushed = (id: TaskId) => {
+    pushSeq.set(id, seqOf(id) + 1);
+    const waiting = waiters.get(id);
+    if (waiting === undefined) return;
+    waiters.delete(id);
+    for (const wake of waiting) wake();
+  };
+  // 指标严格确认补读在途时到的 WS 推送只记 dirty、不递增 pushSeq 也不落旧快照，
+  // 等本趟确认补读落地后再触发跟进补读，既不丢弃在途确认也不被迟到旧帧解锁。
+  const receivePush = (id: TaskId): boolean => {
+    const active = strictBarriers.get(id);
+    if (active !== undefined && active.size > 0) {
+      for (const barrier of active) barrier.dirty = true;
+      return false;
+    }
+    pushed(id);
+    return true;
+  };
   const running = new Map<number, Promise<{ cause: unknown } | null>>();
   let tickets = 0;
+  const invalidate = (id: TaskId) => {
+    floor.set(id, Math.max(floor.get(id) ?? 0, tickets));
+  };
+  const waitForPush = (id: TaskId) => {
+    let wake: () => void = () => {};
+    const promise = new Promise<null>((resolve) => {
+      wake = () => resolve(null);
+      let set = waiters.get(id);
+      if (set === undefined) {
+        set = new Set();
+        waiters.set(id, set);
+      }
+      set.add(wake);
+    });
+    return {
+      promise,
+      cleanup: () => {
+        const set = waiters.get(id);
+        if (set === undefined) return;
+        set.delete(wake);
+        if (set.size === 0) waiters.delete(id);
+      },
+    };
+  };
   const reload = ({ api, put }: Pick<Scope, "api" | "put">) => {
     tickets += 1;
     const ticket = tickets;
@@ -375,9 +425,10 @@ const createTaskPushes = () => {
       try {
         const { items } = await api.groups("task");
         for (const { task } of items) {
-          if (ticket <= (landed.get(task.id) ?? 0) || seqOf(task.id) !== (sent.get(task.id) ?? 0)) continue;
+          const min = Math.max(landed.get(task.id) ?? 0, floor.get(task.id) ?? 0);
+          if (ticket <= min || seqOf(task.id) !== (sent.get(task.id) ?? 0)) continue;
           landed.set(task.id, ticket);
-          put({ type: "task_updated", task });
+          put({ type: "task_updated", task, authoritative: true });
         }
         return null;
       } catch (cause) {
@@ -390,26 +441,71 @@ const createTaskPushes = () => {
     running.set(ticket, outcome);
     return { ticket, outcome };
   };
-  const confirm = async (scope: Pick<Scope, "api" | "put">, id: TaskId) => {
+  const confirmOnce = async (scope: Pick<Scope, "api" | "put">, id: TaskId, wakeOnPush: boolean) => {
     const sent = seqOf(id);
     const { ticket } = reload(scope);
     let failure: unknown;
-    while ((landed.get(id) ?? 0) < ticket && seqOf(id) === sent) {
-      const waiting = [...running].filter(([at]) => at >= ticket).map(([, outcome]) => outcome);
-      if (waiting.length === 0) throw new TaskRefreshFailed(failure);
-      const outcome = await Promise.race(waiting);
-      if (outcome !== null && isUnauthorized(outcome.cause)) throw outcome.cause;
-      failure = outcome?.cause ?? failure;
+    const push = wakeOnPush ? waitForPush(id) : null;
+    try {
+      while ((landed.get(id) ?? 0) < ticket && seqOf(id) === sent) {
+        const waiting = [...running].filter(([at]) => at >= ticket).map(([, outcome]) => outcome);
+        if (waiting.length === 0) throw new TaskRefreshFailed(failure);
+        const outcome = await Promise.race(push === null ? waiting : [...waiting, push.promise]);
+        if (outcome !== null && isUnauthorized(outcome.cause)) throw outcome.cause;
+        failure = outcome?.cause ?? failure;
+      }
+    } finally {
+      push?.cleanup();
+    }
+  };
+  const confirm = async (
+    scope: Pick<Scope, "api" | "put">,
+    id: TaskId,
+    options?: { readonly strict?: boolean | undefined },
+  ) => {
+    if (options?.strict !== true) return confirmOnce(scope, id, true);
+    const barrier = { dirty: false };
+    let set = strictBarriers.get(id);
+    if (set === undefined) {
+      set = new Set();
+      strictBarriers.set(id, set);
+    }
+    set.add(barrier);
+    try {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        barrier.dirty = false;
+        const sent = seqOf(id);
+        await confirmOnce(scope, id, false);
+        if (!barrier.dirty && seqOf(id) === sent) return;
+      }
+      throw new TaskRefreshFailed(new Error("确认超时"));
+    } finally {
+      const current = strictBarriers.get(id);
+      if (current !== undefined) {
+        current.delete(barrier);
+        if (current.size === 0) strictBarriers.delete(id);
+      }
     }
   };
   return {
     pushed,
-    save: async (scope: Scope, task: TopicTask, patch: Parameters<Api["updateTask"]>[1]) => {
+    receivePush,
+    invalidate,
+    save: async (
+      scope: Pick<Scope, "api" | "put">,
+      task: TopicTask,
+      patch: Parameters<Api["updateTask"]>[1],
+      options?: { readonly onConfirming?: (() => void) | undefined; readonly strict?: boolean | undefined },
+    ) => {
       const sent = seqOf(task.id);
       const saved = await scope.api.updateTask(task.id, patch);
-      if (seqOf(task.id) !== sent) return confirm(scope, task.id);
+      if (seqOf(task.id) !== sent) {
+        invalidate(task.id);
+        options?.onConfirming?.();
+        return confirm(scope, task.id, { strict: options?.strict });
+      }
       pushed(task.id);
-      scope.put({ type: "task_updated", task: saved });
+      scope.put({ type: "task_updated", task: saved, authoritative: true });
     },
     reload: async (scope: Pick<Scope, "api" | "put">) => {
       const outcome = await reload(scope).outcome;
@@ -417,6 +513,57 @@ const createTaskPushes = () => {
     },
     confirm,
   };
+};
+
+export type TaskPushes = ReturnType<typeof createTaskPushes>;
+
+export const saveMetricSources = async (
+  taskPushes: TaskPushes,
+  nextSeq: () => Seq,
+  scope: Pick<Scope, "api" | "put" | "session">,
+  task: TopicTask,
+  patch: { metricSources: MetricSource[]; goalMetricRebind?: GoalMetricRebind },
+): Promise<void> => {
+  const epoch = nextSeq();
+  taskPushes.invalidate(task.id);
+  scope.put({ type: "task_metrics_sync_start", taskId: task.id, epoch });
+  try {
+    await taskPushes.save(scope, task, patch, {
+      strict: true,
+      onConfirming: () => scope.put({ type: "task_metrics_sync_confirming", taskId: task.id, epoch }),
+    });
+    scope.put({ type: "task_metrics_synced", taskId: task.id, epoch });
+  } catch (cause) {
+    if (scope.session.signal.aborted || isUnauthorized(cause)) throw cause;
+    if (cause instanceof TaskRefreshFailed) {
+      scope.put({ type: "task_metrics_unsynced", taskId: task.id, epoch, reason: "saved" });
+    } else if (cause instanceof RequestFailed && cause.status >= 400 && cause.status < 500) {
+      scope.put({ type: "task_metrics_synced", taskId: task.id, epoch });
+    } else {
+      taskPushes.invalidate(task.id);
+      scope.put({ type: "task_metrics_unsynced", taskId: task.id, epoch, reason: "uncertain" });
+    }
+    throw cause;
+  }
+};
+
+export const confirmTaskReload = async (
+  taskPushes: TaskPushes,
+  nextSeq: () => Seq,
+  scope: Pick<Scope, "api" | "put" | "session">,
+  taskId: TaskId,
+): Promise<void> => {
+  const epoch = nextSeq();
+  scope.put({ type: "task_metrics_retry_start", taskId, epoch });
+  try {
+    await taskPushes.confirm(scope, taskId, { strict: true });
+    scope.put({ type: "task_metrics_synced", taskId, epoch });
+  } catch (cause) {
+    if (!scope.session.signal.aborted && !isUnauthorized(cause)) {
+      scope.put({ type: "task_metrics_retry_failed", taskId, epoch });
+    }
+    throw cause;
+  }
 };
 
 export const AppProvider = ({ children }: { children: ReactNode }) => {
@@ -551,10 +698,12 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       setChecklist: signedIn((scope, task: TopicTask, checklist: ChecklistItem[]) =>
         taskPushes.save(scope, task, { checklist }),
       ),
-      setTaskGoal: signedIn((scope, task: TopicTask, goal: ProjectGoal | null) =>
-        taskPushes.save(scope, task, { goal }),
+      setTaskGoal: signedIn((scope, task: TopicTask, goal: GoalPatch | null) => taskPushes.save(scope, task, { goal })),
+      setMetricSources: signedIn(
+        (scope, task: TopicTask, patch: { metricSources: MetricSource[]; goalMetricRebind?: GoalMetricRebind }) =>
+          saveMetricSources(taskPushes, nextSeq, scope, task, patch),
       ),
-      reloadTask: signedIn((scope, task: TaskId) => taskPushes.confirm(scope, task)),
+      reloadTask: signedIn((scope, task: TaskId) => confirmTaskReload(taskPushes, nextSeq, scope, task)),
       loadMessages: signedIn((scope, groupId: GroupId, after: Seq) =>
         loadBucket(scope, `messages:${groupId}`, after, async (seq) => {
           const { put } = scope;
@@ -1123,7 +1272,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       session,
       live,
       dispatch: (action) => {
-        if (action.type === "task_updated") taskPushes.pushed(action.task.id);
+        if (action.type === "task_updated" && !taskPushes.receivePush(action.task.id)) return;
         put(action);
       },
       stateRef,

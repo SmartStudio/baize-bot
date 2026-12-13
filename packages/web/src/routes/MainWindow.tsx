@@ -557,6 +557,8 @@ export const MainWindow = () => {
           <ProjectView
             conversation={projectOpen}
             bots={bots}
+            accounts={Object.values(ready.content.accounts)}
+            metricsSync={ready.metricsSync[projectOpen.task.id] ?? null}
             messages={ready.messages.rows[projectOpen.groupId] ?? NO_MESSAGES}
             lookup={lookup}
             cards={{ content: ready.content, actions: contentActions, lookup }}
@@ -567,6 +569,9 @@ export const MainWindow = () => {
             calendarRefreshKey={ready.todayVersion}
             onOpenGroup={openGroupPage}
             onArchive={actions.archiveGroup}
+            onUpdateMetrics={actions.setMetricSources}
+            onReloadTask={actions.reloadTask}
+            onLoadAccounts={actions.loadAccounts}
             onOpenAccounts={() => setOverlay("accounts")}
           />
         ) : screen.kind === "routines" ? (

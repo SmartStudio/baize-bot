@@ -68,6 +68,7 @@ const enteredState = (action: Extract<Action, { type: "ready" }>): ReadyState =>
     messageGaps: {},
     deletedBotIds: [],
     toolsUnsynced: [],
+    metricsSync: {},
     loads: {},
   };
 };
