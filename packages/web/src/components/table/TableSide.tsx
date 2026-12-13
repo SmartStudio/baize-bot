@@ -7,7 +7,7 @@ import { publicLines, textOfMessage } from "./table-side.js";
 import { useTableMessages } from "./use-table-messages.js";
 
 const TableSideView = ({ table, liveOpen }: { table: PokerTableView; liveOpen: boolean }) => {
-  const { messages, history, edge, retry, loadWindow } = useTableMessages(table.groupId);
+  const { messages, liveWindowIds, history, edge, retry, loadWindow } = useTableMessages(table.groupId);
   const logScrollerRef = useRef<HTMLElement>(null);
   const hintAreaRef = useRef<HTMLElement>(null);
   const stickBottomRef = useRef(true);
@@ -35,6 +35,7 @@ const TableSideView = ({ table, liveOpen }: { table: PokerTableView; liveOpen: b
   } = useMessageJump({
     groupId: table.groupId,
     liveMessages: messages,
+    liveWindowIds,
     history,
     edge,
     onRetryHistory: retry,

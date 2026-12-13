@@ -33,6 +33,7 @@ type Props = {
   turn: GroupTurn | undefined;
   bots: Record<BotId, Bot>;
   messages: Message[];
+  liveWindowIds?: readonly MessageId[] | undefined;
   history: LoadStatus;
   onRetryHistory: () => void;
   edge: MessageEdge | undefined;
@@ -181,6 +182,7 @@ export const ChatPanel = ({
   turn,
   bots,
   messages,
+  liveWindowIds,
   history,
   onRetryHistory,
   edge,
@@ -291,6 +293,7 @@ export const ChatPanel = ({
   } = useMessageJump({
     groupId,
     liveMessages: messages,
+    liveWindowIds,
     history,
     edge,
     onRetryHistory,

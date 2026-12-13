@@ -21,6 +21,7 @@ import { LiveHost } from "../live/LiveHost.js";
 import { QuickSwitch } from "../components/QuickSwitch.js";
 import { RestoreFocus } from "../components/RestoreFocus.js";
 import { ShortcutSheet } from "../components/ShortcutSheet.js";
+import { chatHistoryStatus } from "../components/useMessageJump.js";
 import { messageJumpState } from "../components/messageJump.js";
 import { shortcutOf, type Shortcut } from "../components/shortcuts.js";
 import { switchItems } from "../components/switchItems.js";
@@ -470,7 +471,8 @@ export const MainWindow = () => {
             bots={bots}
             turn={ready.groupTurns[conversation.groupId]}
             messages={ready.messages.rows[conversation.groupId] ?? NO_MESSAGES}
-            history={ready.loads[`messages:${conversation.groupId}`] ?? "idle"}
+            liveWindowIds={ready.liveMessageWindows[conversation.groupId]?.ids}
+            history={chatHistoryStatus(loaded, ready.loads[`messages:${conversation.groupId}`])}
             onRetryHistory={() => void actions.loadMessages(conversation.groupId, reconnectedAt)}
             edge={ready.messageEdges[conversation.groupId]}
             older={ready.loads[`older:${conversation.groupId}`] ?? "idle"}

@@ -42,12 +42,16 @@ type PendingJump = {
 type Params = {
   readonly groupId: GroupId;
   readonly liveMessages: readonly Message[];
+  readonly liveWindowIds?: readonly MessageId[] | undefined;
   readonly history: LoadStatus | "ready";
   readonly edge: MessageEdge | undefined;
   readonly onRetryHistory: () => void;
   readonly onLoadWindow: MessageWindowLoader;
   readonly onAfterNavigate?: () => void;
 };
+
+export const chatHistoryStatus = (loaded: boolean, load: LoadStatus | undefined): LoadStatus =>
+  loaded ? (load ?? "idle") : load === "failed" ? "failed" : "loading";
 
 const isAbortError = (cause: unknown): boolean =>
   cause instanceof DOMException ? cause.name === "AbortError" : cause instanceof Error && cause.name === "AbortError";
@@ -56,13 +60,16 @@ export function reconcileAnchoredMessages(
   slice: AnchoredSlice,
   liveMessages: readonly Message[],
   edge?: MessageEdge,
+  liveWindowIds?: readonly MessageId[],
 ): ReconciledSlice {
-  const sliceIds = new Set(slice.messages.map((message) => message.id));
   const liveById = new Map<MessageId, Message>();
   for (const live of liveMessages) {
-    if (sliceIds.has(live.id)) liveById.set(live.id, live);
+    const existing = liveById.get(live.id);
+    if (existing === undefined || live.revision > existing.revision) liveById.set(live.id, live);
   }
-  const updated = slice.messages.map((message) => {
+  const sliceIndexById = new Map<MessageId, number>();
+  const updated = slice.messages.map((message, index) => {
+    sliceIndexById.set(message.id, index);
     const fresher = liveById.get(message.id);
     return fresher !== undefined && fresher.revision > message.revision ? fresher : message;
   });
@@ -71,28 +78,50 @@ export function reconcileAnchoredMessages(
     return { messages: updated, hasNewer: true, caughtUp: false };
   }
 
-  // `edge.oldest` 标明重连后当前实时窗连续覆盖的起点；若实时窗已与历史切片脱节，需重新走 `after` 补页而不是跨缺口拼接。
-  const tailStart =
-    edge?.oldest !== null && edge?.oldest !== undefined
-      ? Math.max(
-          0,
-          liveMessages.findIndex((message) => message.id === edge.oldest),
-        )
-      : 0;
-  let lastOverlap = -1;
-  for (let index = liveMessages.length - 1; index >= tailStart; index -= 1) {
-    const candidate = liveMessages[index];
-    if (candidate !== undefined && sliceIds.has(candidate.id)) {
-      lastOverlap = index;
-      break;
+  let windowMessages: Message[];
+  if (liveWindowIds !== undefined) {
+    windowMessages = [];
+    for (const id of liveWindowIds) {
+      const msg = liveById.get(id);
+      if (msg !== undefined) windowMessages.push(msg);
+    }
+  } else {
+    const oldestIdx =
+      edge?.oldest !== null && edge?.oldest !== undefined
+        ? liveMessages.findIndex((message) => message.id === edge.oldest)
+        : 0;
+    if (oldestIdx < 0) {
+      return { messages: updated, hasNewer: true, caughtUp: false };
+    }
+    const oldest = liveMessages[oldestIdx];
+    const oldestAt = oldest !== undefined ? Date.parse(oldest.createdAt) : -Infinity;
+    windowMessages = liveMessages.slice(oldestIdx).filter((message) => Date.parse(message.createdAt) >= oldestAt);
+  }
+
+  if (windowMessages.length === 0) {
+    if (liveMessages.length === 0) {
+      return { messages: updated, hasNewer: false, caughtUp: true };
+    }
+    return { messages: updated, hasNewer: true, caughtUp: false };
+  }
+
+  let bestSliceIndex = -1;
+  let bestWindowIndex = -1;
+  for (let index = 0; index < windowMessages.length; index += 1) {
+    const candidate = windowMessages[index];
+    if (candidate === undefined) continue;
+    const sliceIndex = sliceIndexById.get(candidate.id);
+    if (sliceIndex !== undefined && sliceIndex >= bestSliceIndex) {
+      bestSliceIndex = sliceIndex;
+      bestWindowIndex = index;
     }
   }
 
-  if (lastOverlap >= 0) {
+  if (bestWindowIndex >= 0) {
     const tail: Message[] = [];
-    for (let index = lastOverlap + 1; index < liveMessages.length; index += 1) {
-      const incoming = liveMessages[index];
-      if (incoming !== undefined && !sliceIds.has(incoming.id)) tail.push(incoming);
+    for (let index = bestWindowIndex + 1; index < windowMessages.length; index += 1) {
+      const incoming = windowMessages[index];
+      if (incoming !== undefined && !sliceIndexById.has(incoming.id)) tail.push(incoming);
     }
     return {
       messages: tail.length === 0 ? updated : [...updated, ...tail],
@@ -101,16 +130,13 @@ export function reconcileAnchoredMessages(
     };
   }
 
-  if (liveMessages.length === 0) {
-    return { messages: updated, hasNewer: false, caughtUp: true };
-  }
-
   return { messages: updated, hasNewer: true, caughtUp: false };
 }
 
 export const useMessageJump = ({
   groupId,
   liveMessages,
+  liveWindowIds,
   history,
   edge,
   onRetryHistory,
@@ -164,8 +190,8 @@ export const useMessageJump = ({
   const highlightedId = highlighted?.groupId === groupId ? highlighted.messageId : null;
 
   const reconciled = useMemo(
-    () => (activeSlice === null ? null : reconcileAnchoredMessages(activeSlice, liveMessages, edge)),
-    [activeSlice, liveMessages, edge],
+    () => (activeSlice === null ? null : reconcileAnchoredMessages(activeSlice, liveMessages, edge, liveWindowIds)),
+    [activeSlice, liveMessages, edge, liveWindowIds],
   );
   const displayedMessages = reconciled !== null ? reconciled.messages : liveMessages;
   const sliceHasNewer = reconciled !== null ? reconciled.hasNewer : false;

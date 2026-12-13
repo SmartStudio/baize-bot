@@ -4,9 +4,11 @@ import type {
   Action,
   Conversation,
   Delta,
+  LiveMessageWindow,
   MessageEdge,
   MessageGap,
   PendingCounts,
+  PendingLivePush,
   ReadyState,
   TeamOfferOutcome,
 } from "./types.js";
@@ -82,14 +84,70 @@ export const rearmGaps = (gaps: Gaps, groupId?: GroupId): Gaps => {
   return Object.fromEntries(entries.map(([id, gap]) => [id, rearmed(gap) ? { ...gap, attempts: 0 } : gap])) as Gaps;
 };
 
+const EMPTY_LIVE_WINDOW: LiveMessageWindow = { ids: [], oldestAt: null, pendingPushes: [] };
+
+const isOlderThanWindow = (msgAt: number, revision: number, oldestAt: number | null, hasMore: boolean): boolean =>
+  hasMore && oldestAt !== null && (msgAt < oldestAt || (msgAt === oldestAt && revision > 0));
+
+const upsertPendingPush = (pending: readonly PendingLivePush[], entry: PendingLivePush): readonly PendingLivePush[] => {
+  const existing = pending.find((item) => item.id === entry.id);
+  if (existing === undefined) return [...pending, entry];
+  return pending.map((item) =>
+    item.id === entry.id
+      ? {
+          id: entry.id,
+          seq: entry.seq > item.seq ? entry.seq : item.seq,
+          createdAt: entry.createdAt,
+          revision: entry.revision > item.revision ? entry.revision : item.revision,
+        }
+      : item,
+  );
+};
+
 // 没拉过历史的群，推送先记进 messages.early，历史到了再合并，见 stamped.ts 的 Shelf。
 // 群有没有拉过历史只看 messagesLoadedAt，推送不算。shelfWrite 比不过时也回新对象，写没写进去看架上是不是这一份。
-const written = (state: ReadyState, groupId: GroupId, message: Message): ReadyState => {
+const written = (state: ReadyState, groupId: GroupId, message: Message, seq: Seq): ReadyState => {
   const messages = shelfWrite(state.messages, groupId, messageStamp(message), message);
   if (shelfRow(messages, groupId, message.id) !== message) return state;
+
+  const prev = state.liveMessageWindows?.[groupId] ?? EMPTY_LIVE_WINDOW;
+  let liveWindow = prev;
+  if (!prev.ids.includes(message.id)) {
+    const msgAt = Date.parse(message.createdAt);
+    const edge = state.messageEdges[groupId];
+    const synced = (state.messagesLoadedAt[groupId] ?? 0) > (state.reconnectedAt ?? 0);
+    const older = isOlderThanWindow(msgAt, message.revision, prev.oldestAt, edge?.hasMore === true);
+    if (!synced) {
+      liveWindow = {
+        ...prev,
+        pendingPushes: upsertPendingPush(prev.pendingPushes, {
+          id: message.id,
+          seq,
+          createdAt: msgAt,
+          revision: message.revision,
+        }),
+      };
+    } else if (!older) {
+      liveWindow = {
+        ids: [...prev.ids, message.id],
+        oldestAt: prev.oldestAt ?? msgAt,
+        pendingPushes: upsertPendingPush(prev.pendingPushes, {
+          id: message.id,
+          seq,
+          createdAt: msgAt,
+          revision: message.revision,
+        }),
+      };
+    }
+  }
+
   return {
     ...state,
     messages,
+    liveMessageWindows: {
+      ...state.liveMessageWindows,
+      [groupId]: liveWindow,
+    },
     conversations: touchGroup(state.conversations, groupId, [message]),
     messageGaps: closeGaps(state.messageGaps, [message]),
   };
@@ -98,12 +156,12 @@ const written = (state: ReadyState, groupId: GroupId, message: Message): ReadySt
 // 重拉的最近一页接得上已经翻出来的更早几页，翻到哪还算数；接不上的话中间缺了一段，从这一页的头重新往上翻。
 const latestEdge = (
   edge: MessageEdge | undefined,
-  known: readonly Message[] | undefined,
+  knownIds: readonly MessageId[] | undefined,
   page: readonly Message[],
   hasMore: boolean,
 ): MessageEdge => {
   const head = page[0];
-  if (edge !== undefined && head !== undefined && hasMore && known?.some((m) => m.id === head.id) === true) return edge;
+  if (edge !== undefined && head !== undefined && hasMore && knownIds?.includes(head.id) === true) return edge;
   return { oldest: head?.id ?? null, hasMore };
 };
 
@@ -305,8 +363,43 @@ export const reduceGroups = (state: ReadyState, action: Action): ReadyState => {
       };
     case "messages_set": {
       // 历史不是全量，本地有它没有的消息照留。侧栏的最近一条和漏档记录跟着这份历史一起刷新。
+      const prevWindow = state.liveMessageWindows?.[action.groupId];
+      const knownIds = prevWindow?.ids ?? state.messages.rows[action.groupId]?.map((m) => m.id);
       const messages = shelfLoad(state.messages, action.groupId, messageStamp, action.messages, "kept");
       const rows = messages.rows[action.groupId] ?? [];
+      const head = action.messages[0];
+      const joined =
+        prevWindow !== undefined &&
+        state.messageEdges[action.groupId] !== undefined &&
+        head !== undefined &&
+        action.hasMore &&
+        prevWindow.ids.includes(head.id);
+      const pageIds = action.messages.map((m) => m.id);
+      const pageIdSet = new Set(pageIds);
+      const headAt = head !== undefined ? Date.parse(head.createdAt) : null;
+      const newOldestAt = joined ? (prevWindow.oldestAt ?? headAt) : headAt;
+      let base: MessageId[];
+      if (joined) {
+        const headIdx = prevWindow.ids.indexOf(head.id);
+        const leading = prevWindow.ids.slice(0, headIdx);
+        const leadingSet = new Set(leading);
+        const trailing = prevWindow.ids.slice(headIdx).filter((id) => !pageIdSet.has(id) && !leadingSet.has(id));
+        base = [...leading, ...pageIds, ...trailing];
+      } else {
+        base = [...pageIds];
+      }
+      const baseSet = new Set(base);
+      const survivingPushes = (prevWindow?.pendingPushes ?? []).filter(
+        (entry) =>
+          entry.seq > action.seq &&
+          !baseSet.has(entry.id) &&
+          !isOlderThanWindow(entry.createdAt, entry.revision, newOldestAt, action.hasMore),
+      );
+      const nextWindow: LiveMessageWindow = {
+        ids: [...base, ...survivingPushes.map((entry) => entry.id)],
+        oldestAt: newOldestAt ?? survivingPushes[0]?.createdAt ?? null,
+        pendingPushes: survivingPushes,
+      };
       return withOutcomes(
         {
           ...state,
@@ -314,12 +407,11 @@ export const reduceGroups = (state: ReadyState, action: Action): ReadyState => {
           messagesLoadedAt: { ...state.messagesLoadedAt, [action.groupId]: action.seq },
           messageEdges: {
             ...state.messageEdges,
-            [action.groupId]: latestEdge(
-              state.messageEdges[action.groupId],
-              state.messages.rows[action.groupId],
-              action.messages,
-              action.hasMore,
-            ),
+            [action.groupId]: latestEdge(state.messageEdges[action.groupId], knownIds, action.messages, action.hasMore),
+          },
+          liveMessageWindows: {
+            ...state.liveMessageWindows,
+            [action.groupId]: nextWindow,
           },
           conversations: touchGroup(state.conversations, action.groupId, rows),
           messageGaps: rearmGaps(closeGaps(state.messageGaps, rows), action.groupId),
@@ -333,18 +425,39 @@ export const reduceGroups = (state: ReadyState, action: Action): ReadyState => {
       const messages = shelfPrepend(state.messages, action.groupId, messageStamp, action.messages, action.before);
       // 在途时最近一页重拉过、从别处重新起翻，这一页照样落进列表，翻到哪以重新起翻的为准。
       const edge = state.messageEdges[action.groupId];
-      const messageEdges =
-        edge?.oldest === action.before
-          ? {
-              ...state.messageEdges,
-              [action.groupId]: { oldest: action.messages[0]?.id ?? action.before, hasMore: action.hasMore },
-            }
-          : state.messageEdges;
+      const matchedEdge = edge?.oldest === action.before;
+      const messageEdges = matchedEdge
+        ? {
+            ...state.messageEdges,
+            [action.groupId]: { oldest: action.messages[0]?.id ?? action.before, hasMore: action.hasMore },
+          }
+        : state.messageEdges;
+      const prevWindow = state.liveMessageWindows?.[action.groupId];
+      let liveMessageWindows = state.liveMessageWindows;
+      if (matchedEdge && prevWindow !== undefined) {
+        const seen = new Set<MessageId>();
+        const prependedIds: MessageId[] = [];
+        for (const msg of action.messages) {
+          if (!seen.has(msg.id)) {
+            seen.add(msg.id);
+            prependedIds.push(msg.id);
+          }
+        }
+        liveMessageWindows = {
+          ...state.liveMessageWindows,
+          [action.groupId]: {
+            ...prevWindow,
+            ids: [...prependedIds, ...prevWindow.ids.filter((id) => !seen.has(id))],
+            oldestAt: action.messages[0] !== undefined ? Date.parse(action.messages[0].createdAt) : prevWindow.oldestAt,
+          },
+        };
+      }
       return withOutcomes(
         {
           ...state,
           messages,
           messageEdges,
+          liveMessageWindows,
           conversations: touchGroup(state.conversations, action.groupId, action.messages),
           messageGaps: closeGaps(state.messageGaps, action.messages),
         },
@@ -352,7 +465,7 @@ export const reduceGroups = (state: ReadyState, action: Action): ReadyState => {
       );
     }
     case "message_upserted":
-      return withOutcomes(written(state, action.message.groupId, action.message), [action.message]);
+      return withOutcomes(written(state, action.message.groupId, action.message, action.seq), [action.message]);
     case "message_delta": {
       const conversation = state.conversations.find((c) => c.groupId === action.groupId);
       // 这条消息手上最新的一份：架上的和侧栏的取 revision 大的。都没有就是没见过，按 0 版空壳算，第一段 delta 是 1 版。
@@ -372,7 +485,7 @@ export const reduceGroups = (state: ReadyState, action: Action): ReadyState => {
       const botId = signerOf(conversation, base);
       if (botId === null) return state;
       const fallbackAt = latestKnownAt(state, action.groupId) ?? new Date().toISOString();
-      return written(state, action.groupId, streamedInto(base, botId, action, fallbackAt));
+      return written(state, action.groupId, streamedInto(base, botId, action, fallbackAt), action.seq);
     }
     case "message_gap_failed": {
       const gap = state.messageGaps[action.messageId];

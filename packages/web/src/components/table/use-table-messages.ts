@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import type { GroupId, Message } from "@baize/shared";
+import type { GroupId, Message, MessageId } from "@baize/shared";
 import { useApp, type MessageWindow, type MessageWindowOptions } from "../../state/app.js";
 import type { Seq } from "../../state/stamped.js";
 import type { MessageEdge } from "../../state/types.js";
@@ -8,6 +8,7 @@ const NONE: readonly Message[] = [];
 
 export type TableMessages = {
   messages: readonly Message[];
+  liveWindowIds: readonly MessageId[] | undefined;
   history: "loading" | "ready" | "failed";
   edge: MessageEdge | undefined;
   retry: () => void;
@@ -30,6 +31,7 @@ export const useTableMessages = (groupId: GroupId): TableMessages => {
   if (ready === null) {
     return {
       messages: NONE,
+      liveWindowIds: undefined,
       history: "loading",
       edge: undefined,
       retry: () => undefined,
@@ -39,6 +41,7 @@ export const useTableMessages = (groupId: GroupId): TableMessages => {
   const failed = ready.loads[`messages:${groupId}`] === "failed";
   return {
     messages: ready.messages.rows[groupId] ?? ready.messages.early[groupId] ?? NONE,
+    liveWindowIds: ready.liveMessageWindows[groupId]?.ids,
     history: loaded ? "ready" : failed ? "failed" : "loading",
     edge: ready.messageEdges[groupId],
     retry: () => void actions.loadMessages(groupId, reconnectedAt),

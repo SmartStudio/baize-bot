@@ -121,8 +121,9 @@ const HostHintView = ({
   }
   const earlier = stage !== "done" && stillThisStreet(remembered, hand) ? remembered : null;
   const activeHintId = table.hint?.messageId ?? null;
-  const activeCardHighlighted = stage === "done" && activeHintId !== null && activeHintId === highlightedId;
-  const showSeparateJumpedCard = jumpedMessage !== null && !(stage === "done" && activeHintId === jumpedMessage.id);
+  const activeCardShowsHint = stage === "done" && text !== null && activeHintId !== null;
+  const activeCardHighlighted = activeCardShowsHint && activeHintId === highlightedId;
+  const showSeparateJumpedCard = jumpedMessage !== null && !(activeCardShowsHint && activeHintId === jumpedMessage.id);
 
   return (
     <section
@@ -177,7 +178,7 @@ const HostHintView = ({
         <div
           className={`table-hint-card${activeCardHighlighted ? " is-highlighted" : ""}`}
           data-testid="hint-card"
-          data-message-id={text !== null ? (activeHintId ?? undefined) : undefined}
+          data-message-id={activeCardShowsHint ? activeHintId : undefined}
           data-highlighted={activeCardHighlighted ? "true" : undefined}
         >
           <Lightbulb size={16} aria-hidden="true" />

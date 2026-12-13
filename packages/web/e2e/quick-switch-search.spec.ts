@@ -657,3 +657,301 @@ test("牌桌老白私密建议（visibleTo 仅用户）可搜出并在建议区�
   await expect(activeCard).toContainText("A♠ K♦ 是最好的起手牌之一");
   await expect(activeCard).toBeInViewport();
 });
+
+test("after 追到末尾期间若断线并跨页重连，不跨超过 50 条缺口拼接实时消息，且滚动 after 可补齐全部连续历史", async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  const anchorText = "锚定断线补洞暗号_RECONNECT_GAP";
+  const baseTime = Date.now() - 700 * 60_000;
+  expect(
+    (
+      await page.request.post("/api/test/messages", {
+        data: {
+          groupId: "grp_sales",
+          text: anchorText,
+          createdAt: new Date(baseTime).toISOString(),
+          silent: true,
+        },
+      })
+    ).status(),
+  ).toBe(204);
+
+  const seedRange = async (from: number, to: number) => {
+    for (let start = from; start <= to; start += 40) {
+      const end = Math.min(to, start + 39);
+      const replies = await Promise.all(
+        Array.from({ length: end - start + 1 }, (_, offset) => {
+          const n = start + offset;
+          return page.request.post("/api/test/messages", {
+            data: {
+              groupId: "grp_sales",
+              text: `普通断线消息 #${n}`,
+              createdAt: new Date(baseTime + n * 60_000).toISOString(),
+              silent: true,
+              ...(n % 2 === 0 ? { botId: "bot_sales" } : {}),
+            },
+          });
+        }),
+      );
+      for (const reply of replies) expect(reply.status()).toBe(204);
+    }
+  };
+
+  await seedRange(1, 561);
+
+  let afterRequests = 0;
+  page.on("request", (request) => {
+    if (request.method() === "GET" && request.url().includes("/api/groups/grp_sales/messages")) {
+      const url = new URL(request.url());
+      if (url.searchParams.has("after")) afterRequests += 1;
+    }
+  });
+
+  await login(page);
+  await openSwitch(page);
+  await page.getByTestId("quick-switch-input").fill("RECONNECT_GAP");
+  await expect(page.getByTestId("quick-switch-message").first()).toContainText(anchorText);
+  await page.getByTestId("quick-switch-message").first().click();
+
+  await expect(page).toHaveURL(/\/g\/grp_sales/);
+  const list = page.getByTestId("message-list");
+  await expect(list.locator('[data-testid="message"][data-highlighted="true"]')).toContainText(anchorText);
+
+  for (let step = 0; step < 30; step += 1) {
+    if ((await page.getByTestId("jump-to-latest").count()) === 0) break;
+    await list.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await page.waitForTimeout(80);
+  }
+  await expect(page.getByTestId("jump-to-latest")).toHaveCount(0);
+  await expect(list).toContainText("普通断线消息 #561");
+
+  expect((await page.request.post("/api/test/sockets/refuse", { data: { refused: true } })).status()).toBe(204);
+  expect((await page.request.post("/api/test/sockets/drop")).status()).toBe(204);
+  await expect(page.getByTestId("push-banner")).toBeVisible({ timeout: 15_000 });
+
+  // 断线期间写入超过 50 条（60 条）消息，导致重连快照与本地切片完全脱节
+  await seedRange(562, 621);
+
+  const reloadDone = page.waitForResponse(
+    (res) =>
+      res.request().method() === "GET" &&
+      res.url().includes("/api/groups/grp_sales/messages") &&
+      !res.url().includes("around=") &&
+      !res.url().includes("after=") &&
+      !res.url().includes("before=") &&
+      res.ok(),
+  );
+  afterRequests = 0;
+  expect((await page.request.post("/api/test/sockets/refuse", { data: { refused: false } })).status()).toBe(204);
+  await expect(page.getByTestId("push-banner")).toHaveCount(0, { timeout: 15_000 });
+  await reloadDone;
+
+  await expect(page.getByTestId("jump-to-latest"), "跨超过 50 条重连后重开未追平提示").toBeVisible();
+  await expect(list.getByText("普通断线消息 #562", { exact: true })).toHaveCount(0);
+  await expect(list.getByText("普通断线消息 #621", { exact: true })).toHaveCount(0);
+
+  // 重连后再实时推送 #622：绝不能把 #622 越过 #562..#621 的缺口直接拼在 #561 后面
+  expect(
+    (
+      await page.request.post("/api/test/messages", {
+        data: {
+          groupId: "grp_sales",
+          text: "断线恢复后第 622 条实时到达",
+          botId: "bot_sales",
+          createdAt: new Date(baseTime + 622 * 60_000).toISOString(),
+        },
+      })
+    ).status(),
+  ).toBe(204);
+  await page.waitForTimeout(200);
+  await expect(list.getByText("断线恢复后第 622 条实时到达", { exact: true })).toHaveCount(0);
+  await expect(page.getByTestId("jump-to-latest")).toBeVisible();
+
+  // 滚到底通过 after 把缺的 #562..#621 与实时的 #622 一起连续接回来
+  for (let step = 0; step < 15; step += 1) {
+    if ((await page.getByTestId("jump-to-latest").count()) === 0) break;
+    await list.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await page.waitForTimeout(80);
+  }
+  await expect(page.getByTestId("jump-to-latest")).toHaveCount(0);
+  expect(afterRequests).toBeGreaterThan(0);
+  await expect(list).toContainText(anchorText);
+  await expect(list).toContainText("普通断线消息 #561");
+  await expect(list).toContainText("普通断线消息 #562");
+  await expect(list).toContainText("普通断线消息 #621");
+  await expect(list).toContainText("断线恢复后第 622 条实时到达");
+});
+
+test("after 追平末尾并收到实时 #562 后，切片内较早消息的高版本 message_upserted 更新不会把 #562 顶出界面", async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  const anchorId = "msg_anchor_rev";
+  const anchorTextV0 = "锚定修订暗号_REV_0";
+  const anchorTextV1 = "锚定修订暗号_REV_1";
+  const baseTime = Date.now() - 600 * 60_000;
+  expect(
+    (
+      await page.request.post("/api/test/messages", {
+        data: {
+          groupId: "grp_sales",
+          id: anchorId,
+          botId: "bot_sales",
+          text: anchorTextV0,
+          createdAt: new Date(baseTime).toISOString(),
+          revision: 0,
+          silent: true,
+        },
+      })
+    ).status(),
+  ).toBe(204);
+
+  for (let start = 1; start <= 561; start += 40) {
+    const end = Math.min(561, start + 39);
+    const replies = await Promise.all(
+      Array.from({ length: end - start + 1 }, (_, offset) => {
+        const n = start + offset;
+        return page.request.post("/api/test/messages", {
+          data: {
+            groupId: "grp_sales",
+            text: `普通修订前序 #${n}`,
+            createdAt: new Date(baseTime + n * 60_000).toISOString(),
+            silent: true,
+            ...(n % 2 === 0 ? { botId: "bot_sales" } : {}),
+          },
+        });
+      }),
+    );
+    for (const reply of replies) expect(reply.status()).toBe(204);
+  }
+
+  await login(page);
+  await openSwitch(page);
+  await page.getByTestId("quick-switch-input").fill("REV_0");
+  await expect(page.getByTestId("quick-switch-message").first()).toContainText(anchorTextV0);
+  await page.getByTestId("quick-switch-message").first().click();
+
+  await expect(page).toHaveURL(/\/g\/grp_sales/);
+  const list = page.getByTestId("message-list");
+  await expect(list.locator('[data-testid="message"][data-highlighted="true"]')).toContainText(anchorTextV0);
+
+  for (let step = 0; step < 30; step += 1) {
+    if ((await page.getByTestId("jump-to-latest").count()) === 0) break;
+    await list.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await page.waitForTimeout(80);
+  }
+  await expect(page.getByTestId("jump-to-latest")).toHaveCount(0);
+
+  expect(
+    (
+      await page.request.post("/api/test/messages", {
+        data: {
+          groupId: "grp_sales",
+          botId: "bot_sales",
+          text: "第 562 条实时到达_REV",
+          createdAt: new Date(baseTime + 562 * 60_000).toISOString(),
+        },
+      })
+    ).status(),
+  ).toBe(204);
+  const live562 = list.getByText("第 562 条实时到达_REV", { exact: true });
+  await expect(live562).toHaveCount(1);
+
+  // 对切片内较早的 msg_anchor_rev 推送更高 revision 更新
+  expect(
+    (
+      await page.request.post("/api/test/messages", {
+        data: {
+          groupId: "grp_sales",
+          id: anchorId,
+          botId: "bot_sales",
+          text: anchorTextV1,
+          createdAt: new Date(baseTime).toISOString(),
+          revision: 1,
+        },
+      })
+    ).status(),
+  ).toBe(204);
+
+  await expect(list.getByText(anchorTextV1, { exact: true })).toHaveCount(1);
+  await expect(list.getByText(anchorTextV0, { exact: true })).toHaveCount(0);
+  await expect(live562, "旧消息更新不得让已显示的 #562 消失").toHaveCount(1);
+
+  expect(
+    (
+      await page.request.post("/api/test/messages", {
+        data: {
+          groupId: "grp_sales",
+          botId: "bot_sales",
+          text: "第 563 条实时到达_REV",
+          createdAt: new Date(baseTime + 563 * 60_000).toISOString(),
+        },
+      })
+    ).status(),
+  ).toBe(204);
+
+  await expect(list.getByText("第 563 条实时到达_REV", { exact: true })).toHaveCount(1);
+  await expect(live562).toHaveCount(1);
+  await expect(list.getByText(anchorTextV1, { exact: true })).toHaveCount(1);
+});
+
+test("访问过的小群（hasMore: false）重连后产生新消息，⌘K 跳回时不闪 missing 报错且正常定位高亮", async ({ page }) => {
+  await login(page);
+  await page.getByTestId("team-nav").click();
+  await page.locator('[data-testid="team-bot"][data-bot-name="小采"]').getByTestId("team-bot-chat").click();
+  await expect(page).toHaveURL(/\/g\/grp_buy/);
+  await expect(page.getByTestId("history-start"), "确认小群 hasMore 为 false").toBeVisible();
+
+  await page.getByTestId("today-nav").click();
+  await expect(page).toHaveURL("/");
+
+  await page.evaluate(() => {
+    const win = window as unknown as { __jumpNoticeSeen?: boolean };
+    win.__jumpNoticeSeen = false;
+    new MutationObserver(() => {
+      if (document.querySelector('[data-testid="jump-notice"]') !== null) win.__jumpNoticeSeen = true;
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+
+  expect((await page.request.post("/api/test/sockets/refuse", { data: { refused: true } })).status()).toBe(204);
+  expect((await page.request.post("/api/test/sockets/drop")).status()).toBe(204);
+  await expect(page.getByTestId("push-banner")).toBeVisible({ timeout: 15_000 });
+
+  expect(
+    (
+      await page.request.post("/api/test/messages", {
+        data: {
+          groupId: "grp_buy",
+          botId: "bot_buy",
+          text: "小群断线新消息_SMALL_RECONNECT",
+        },
+      })
+    ).status(),
+  ).toBe(204);
+
+  expect((await page.request.post("/api/test/sockets/refuse", { data: { refused: false } })).status()).toBe(204);
+  await expect(page.getByTestId("push-banner")).toHaveCount(0, { timeout: 15_000 });
+
+  await openSwitch(page);
+  await page.getByTestId("quick-switch-input").fill("SMALL_RECONNECT");
+  const hit = page.getByTestId("quick-switch-message").first();
+  await expect(hit).toContainText("小群断线新消息_SMALL_RECONNECT");
+  await hit.click();
+
+  await expect(page).toHaveURL(/\/g\/grp_buy/);
+  const target = page.getByTestId("message-list").locator('[data-testid="message"][data-highlighted="true"]');
+  await expect(target).toContainText("小群断线新消息_SMALL_RECONNECT");
+  await expect(target).toBeInViewport();
+  await expect(page.getByTestId("jump-notice")).toHaveCount(0);
+  expect(
+    await page.evaluate(() => (window as unknown as { __jumpNoticeSeen?: boolean }).__jumpNoticeSeen),
+    "整个跳转过程从未闪烁过 missing 报错条",
+  ).toBe(false);
+});
